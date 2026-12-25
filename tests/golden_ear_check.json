@@ -1,0 +1,31 @@
+{
+ "about": "Shared numbers for Python and C++, tolerance 0.05 dB. Signals G1 and G2 are in the build brief of phase 14. voice gain 0 = the voice as given. BS.1770 loudness, both gates, 400 ms blocks every 100 ms. voice_over_beat_above_100_hz: voice and beat first pass a 4th-order Butterworth high-pass at 100 Hz (scipy butter(4, 100, high), from silence, forwards only); everything else is full-range.",
+ "G1": {
+  "sample_rate": 48000,
+  "voice_lufs": -21.4962,
+  "beat_lufs": -20.2547,
+  "now_db": -1.2415,
+  "voice_over_beat_above_100_hz": -0.1,
+  "mix_lufs_at_voice_gain_db": {
+   "-12": -20.0737,
+   "-6": -19.5751,
+   "0": -18.0162,
+   "6": -14.5908,
+   "12": -9.1461
+  }
+ },
+ "G2": {
+  "sample_rate": 44100,
+  "voice_lufs": -16.0111,
+  "beat_lufs": -19.9905,
+  "now_db": 3.9794,
+  "voice_over_beat_above_100_hz": 3.98,
+  "mix_lufs_at_voice_gain_db": {
+   "-12": -17.1772,
+   "-6": -15.033,
+   "0": -11.8614,
+   "6": -7.7018,
+   "12": -2.7835
+  }
+ }
+}

@@ -1,0 +1,61 @@
+cmake_minimum_required(VERSION 3.22)
+project(VocalLens VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(JUCE_DIR "C:/VocalLensTools/juce/JUCE" CACHE PATH "JUCE 9.0.7")
+add_subdirectory("${JUCE_DIR}" juce EXCLUDE_FROM_ALL)
+
+juce_add_plugin(VocalLens
+    COMPANY_NAME "VocalLens"
+    BUNDLE_ID com.vocallens.plugin
+    PLUGIN_MANUFACTURER_CODE Vcln      # these two identify the plug-in inside saved projects: never change them
+    PLUGIN_CODE Vln1
+    FORMATS VST3
+    PRODUCT_NAME "VocalLens"
+    VST3_CATEGORIES Fx Analyzer
+    COPY_PLUGIN_AFTER_BUILD FALSE)
+
+option(VL_WITH_WINDOW "Leave the window out while only the engine is being built" ON)
+file(GLOB VL_SOURCES CONFIGURE_DEPENDS src/*.cpp src/engine/*.cpp)
+file(GLOB VL_WINDOW CONFIGURE_DEPENDS src/ui/*.cpp)      # needs only Coach.h, so the window can be built and drawn without the engine
+file(GLOB VL_FONTS CONFIGURE_DEPENDS assets/fonts/*.ttf)
+if(VL_FONTS)
+    juce_add_binary_data(VocalLensAssets SOURCES ${VL_FONTS})
+    target_link_libraries(VocalLens PRIVATE VocalLensAssets)
+endif()
+
+target_sources(VocalLens PRIVATE ${VL_SOURCES})
+if(VL_WITH_WINDOW AND VL_WINDOW)
+    target_sources(VocalLens PRIVATE ${VL_WINDOW})
+    target_compile_definitions(VocalLens PUBLIC VL_WITH_WINDOW=1)
+endif()
+target_include_directories(VocalLens PUBLIC src)
+target_compile_definitions(VocalLens PUBLIC
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_USE_MP3AUDIOFORMAT=1
+    JUCE_DISPLAY_SPLASH_SCREEN=0 JUCE_REPORT_APP_USAGE=0)
+target_link_libraries(VocalLens
+    PRIVATE juce::juce_audio_utils juce::juce_dsp
+    PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
+# Console programs: EngineTests checks the sound, Snapshots draws the window to pictures.
+enable_testing()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/EngineTests.cpp")
+    juce_add_console_app(EngineTests PRODUCT_NAME EngineTests)
+    target_sources(EngineTests PRIVATE tests/EngineTests.cpp)
+    target_compile_definitions(EngineTests PRIVATE VL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(EngineTests PRIVATE VocalLens juce::juce_audio_utils juce::juce_dsp)
+    add_test(NAME engine COMMAND EngineTests)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/Snapshots.cpp")
+    juce_add_console_app(Snapshots PRODUCT_NAME Snapshots)
+    target_sources(Snapshots PRIVATE tests/Snapshots.cpp ${VL_WINDOW})
+    target_include_directories(Snapshots PRIVATE src)
+    target_compile_definitions(Snapshots PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(Snapshots PRIVATE juce::juce_gui_basics juce::juce_recommended_config_flags)
+    if(VL_FONTS)
+        target_link_libraries(Snapshots PRIVATE VocalLensAssets)
+    endif()
+endif()

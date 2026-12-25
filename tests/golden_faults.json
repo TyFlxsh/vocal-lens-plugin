@@ -1,0 +1,241 @@
+{
+ "recipe": {
+  "format": "mono, 48000 Hz, 960000 samples (20 s), 32-bit float; t = i / 48000; every signal is computed in 64-bit float and rounded to 32-bit once at the end",
+  "lcg(seed)": "state = seed; for every sample first state = (1664525 * state + 1013904223) mod 2^32, then the value is state / 2^31 - 1, so -1 <= value < 1",
+  "env": "u = t mod 2; env = clamp(min(u, 1.5 - u) / 0.02, 0, 1): 1.5 s of voice with 20 ms ramps, then 0.5 s of digital silence",
+  "tone": "env * 0.1 * sum over h = 1..10 of sin(2 pi 220 h t) / h",
+  "breath(seed)": "y[i] = 0.9 * y[i-1] + lcg(seed)[i], y[-1] = 0; then env * 0.05 * y",
+  "clip(x, c)": "min(max(x, -c), c)",
+  "delay(x, k)": "x moved k samples later, zeros before"
+ },
+ "tolerance": "dB values 0.2, offset one sample, match 5%, flat_tops 5%, times one step of that fault; found, measured, mains_hz and lines exactly",
+ "signals": [
+  {
+   "name": "clipping_1",
+   "fault": "clipping",
+   "voice": "clip(tone, 0.12) * 0.5",
+   "beat": null,
+   "result": {
+    "measured": true,
+    "reason": null,
+    "found": true,
+    "times": [
+     0.02,
+     1.48,
+     3.48,
+     5.48,
+     7.48,
+     9.48,
+     11.48,
+     13.48,
+     15.48,
+     17.48
+    ],
+    "flat_tops": 6460,
+    "ceiling_dbfs": -24.4,
+    "longest_ms": 0.25
+   }
+  },
+  {
+   "name": "clipping_2",
+   "fault": "clipping",
+   "voice": "tone",
+   "beat": null,
+   "result": {
+    "measured": true,
+    "reason": null,
+    "found": false,
+    "times": [],
+    "flat_tops": 0,
+    "ceiling_dbfs": null,
+    "longest_ms": null
+   }
+  },
+  {
+   "name": "noise_1",
+   "fault": "noise",
+   "voice": "tone + 0.004 * lcg(1)",
+   "beat": null,
+   "result": {
+    "measured": true,
+    "reason": null,
+    "found": true,
+    "times": [
+     1.75,
+     3.95,
+     5.7,
+     7.9,
+     9.95,
+     11.75,
+     13.55,
+     15.9,
+     17.6,
+     19.9
+    ],
+    "noise_dbfs": -52.9,
+    "under_voice_db": -30.4
+   }
+  },
+  {
+   "name": "noise_2",
+   "fault": "noise",
+   "voice": "tone + 0.0004 * lcg(1)",
+   "beat": null,
+   "result": {
+    "measured": true,
+    "reason": null,
+    "found": false,
+    "times": [],
+    "noise_dbfs": -72.9,
+    "under_voice_db": -50.4
+   }
+  },
+  {
+   "name": "noise_3",
+   "fault": "noise",
+   "voice": "tone",
+   "beat": null,
+   "result": {
+    "measured": false,
+    "reason": "There is no pause with only the room in it: the pauses are cut to silence, or the voice never stops.",
+    "found": false,
+    "times": []
+   }
+  },
+  {
+   "name": "hum_1",
+   "fault": "hum",
+   "voice": "tone + 0.0004 * lcg(1) + 0.004 * sin(2 pi 50 t) + 0.002 * sin(2 pi 150 t)",
+   "beat": null,
+   "result": {
+    "measured": true,
+    "reason": null,
+    "found": true,
+    "times": [
+     0.0,
+     1.37,
+     2.73,
+     4.1,
+     5.46,
+     6.83,
+     9.56,
+     10.92,
+     13.65,
+     15.02
+    ],
+    "mains_hz": 50,
+    "lines": 2,
+    "under_voice_db": -28.7
+   }
+  },
+  {
+   "name": "hum_2",
+   "fault": "hum",
+   "voice": "tone + 0.0004 * lcg(1) + 0.004 * sin(2 pi 120 t)",
+   "beat": null,
+   "result": {
+    "measured": true,
+    "reason": null,
+    "found": true,
+    "times": [
+     0.0,
+     1.37,
+     2.73,
+     4.1,
+     5.46,
+     6.83,
+     9.56,
+     10.92,
+     13.65,
+     15.02
+    ],
+    "mains_hz": 60,
+    "lines": 1,
+    "under_voice_db": -29.0
+   }
+  },
+  {
+   "name": "hum_3",
+   "fault": "hum",
+   "voice": "tone + 0.0004 * lcg(1) + 0.004 * sin(2 pi 55 t)",
+   "beat": null,
+   "result": {
+    "measured": true,
+    "reason": null,
+    "found": false,
+    "times": [],
+    "mains_hz": null,
+    "lines": 0,
+    "under_voice_db": null
+   }
+  },
+  {
+   "name": "voice_in_beat_1",
+   "fault": "voice_in_beat",
+   "voice": "breath(1)",
+   "beat": "0.1 * lcg(2) + 0.5 * delay(breath(1), 1440)",
+   "result": {
+    "measured": true,
+    "reason": null,
+    "found": true,
+    "times": [
+     2.39,
+     8.53,
+     14.34
+    ],
+    "match": 70.59,
+    "offset_ms": 30.0,
+    "bleed": false,
+    "separator_leftover": false
+   }
+  },
+  {
+   "name": "voice_in_beat_2",
+   "fault": "voice_in_beat",
+   "voice": "breath(1)",
+   "beat": "0.1 * lcg(2) + breath(3)",
+   "result": {
+    "measured": true,
+    "reason": null,
+    "found": false,
+    "times": [],
+    "match": 1.07,
+    "offset_ms": 24.3,
+    "bleed": false,
+    "separator_leftover": false
+   }
+  },
+  {
+   "name": "voice_in_beat_3",
+   "fault": "voice_in_beat",
+   "voice": "breath(1) + 0.05 * delay(0.1 * lcg(2), 480)",
+   "beat": "0.1 * lcg(2)",
+   "result": {
+    "measured": true,
+    "reason": null,
+    "found": false,
+    "times": [],
+    "match": 8.06,
+    "offset_ms": -10.0,
+    "bleed": true,
+    "separator_leftover": false
+   }
+  },
+  {
+   "name": "voice_in_beat_4",
+   "fault": "voice_in_beat",
+   "voice": "breath(1)",
+   "beat": "0.1 * lcg(2) + 0.1 * breath(1)",
+   "result": {
+    "measured": true,
+    "reason": null,
+    "found": false,
+    "times": [],
+    "match": 16.62,
+    "offset_ms": 0.0,
+    "bleed": false,
+    "separator_leftover": true
+   }
+  }
+ ]
+}
