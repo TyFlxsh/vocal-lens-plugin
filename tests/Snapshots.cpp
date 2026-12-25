@@ -308,7 +308,7 @@ static std::vector<State> allStates()
         { "24_drop",            [] (MadeUpCoach& c) { c.singing(); }, [] (Host& h) { h.view.fileDragEnter ({ "C:/x.wav" }, 5, 5); } },
         { "25_reference_busy",  [] (MadeUpCoach& c) { c.singing(); c.r.busy = true; }, {} },
         { "26_listen_no_beat",  [] (MadeUpCoach& c) { c.singing(); c.l.beatArrived = c.l.overKnown = false; c.c.step = Step::listen; }, {}, 4200 },
-        { "27_listen_problem",  [] (MadeUpCoach& c) { c.singing(); c.c.step = Step::listen; c.c.sungSeconds = 16; c.c.problem = "Play a part where you sing for about ten seconds over the beat without a long break."; }, {} },
+        { "27_listen_problem",  [] (MadeUpCoach& c) { c.singing(); c.c.step = Step::listen; c.c.sungSeconds = 16; c.c.problem = "The beat input carries the same sound as the voice. Click the gear icon, then Processing, and set the second input to the beat's track."; }, {} },
         { "28_set_problem",     [=] (MadeUpCoach& c) { inSet (c); c.c.problem = "Your DAW is not sending sound through this plug-in, so the part cannot be heard."; }, {} },
         { "29_silence",         [] (MadeUpCoach& c) { c.singing(); }, [] (Host& h) { silence (h); } },
     };

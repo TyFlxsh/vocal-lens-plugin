@@ -239,6 +239,6 @@ juce::StringArray beatHelp()
     return { "Click the mixer track of your voice" + kRightClick + "small arrow at the bottom of an empty track and choose " + button ("Route to this track only")
                  + ". Move VocalLens to that track and leave its fader at 0 dB, so that your voice arrives here after its own fader.",
              "Click the mixer track of the beat" + kRightClick + "arrow of the VocalLens track and choose " + button ("Sidechain to this track") + ". The one with " + button ("only") + " mutes the beat.",
-             "Above this window, click the gear icon, then Processing. Under Connections, click " + button ("Auto map inputs") + "." };
+             "Above this window: gear icon, then Processing. Right-click the second input's number and pick the beat." };
 }
 }

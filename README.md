@@ -19,7 +19,7 @@ Then in FL Studio: **Options > File settings > Manage plugins**, and start the s
 1. **A track for VocalLens.** Click the mixer track of your voice, then right-click the small arrow at the bottom of an empty track and choose **Route to this track only**. Put VocalLens on that track and leave its fader at 0 dB.
    Why: FL Studio's effects hear a track before its fader. On the voice's own track, a fader at -6 dB would make every number 6 dB wrong.
 2. **The beat.** Click the mixer track of the beat, then right-click the arrow of the VocalLens track and choose **Sidechain to this track**. (Not the one with "only": that mutes the beat.)
-3. **Connect.** Above the VocalLens window, click the gear icon, then **Processing**. Under **Connections**, click **Auto map inputs**.
+3. **Connect.** Above the VocalLens window, click the gear icon, then **Processing**. Under **Connections**, right-click the number of the second input and choose the beat's track. If VocalLens says both inputs carry the same sound, your voice is chosen there: change it, then leave the check and start again.
 
 The beat must have no voice in it. VocalLens must be the last effect on its track.
 

@@ -351,7 +351,7 @@ Check VocalLensProcessor::check()
         c.sungSeconds = take->sungSeconds;
         c.canFinish   = take->canFinish;
         if (problem.isEmpty() && take->sameSound)
-            c.problem = "The beat input carries the same sound as the voice. Send only the beat to it.";
+            c.problem = "The beat input carries the same sound as the voice. Click the gear icon, then Processing, and set the second input to the beat's track.";
         else if (problem.isEmpty() && c.sungSeconds >= c.sungNeeded + 5 && ! c.canFinish)
             c.problem = "Play about 12 seconds in one go where you sing over the beat, without a long break. If a loop is on, make it longer.";
     }
@@ -410,7 +410,7 @@ void VocalLensProcessor::finishListening()
         {
             problem = ! take->voiceHeard ? "No voice has arrived yet. Play a part of the song where you sing."
                     : ! take->beatHeard  ? "No beat has arrived yet. Send the beat to this plug-in as a side-chain."
-                    : take->sameSound    ? "The beat input carries the same sound as the voice. Send only the beat to it."
+                    : take->sameSound    ? "The beat input carries the same sound as the voice. Click the gear icon, then Processing, and set the second input to the beat's track."
                                          : "Not enough yet. Play about 12 seconds in one go where you sing over the beat, without a long break. If a loop is on, make it longer.";
             return;
         }
