@@ -2,7 +2,7 @@
 
 Listens to your voice and your beat while your song plays. It shows how loud the voice is over the beat, and helps you find the level that sounds right **to you**, by ear and without numbers. It never says what is right.
 
-**State:** built and tested by machine only. Nobody has used it in FL Studio yet, so your first try is the real test. Save your project first.
+**State:** tested by machine, and tried once in FL Studio (2026-12-25): the voice had landed on the beat input, which step 3 of the set-up fixes. A whole check in FL Studio has not been reported yet. Save your project first.
 
 ## Install
 
