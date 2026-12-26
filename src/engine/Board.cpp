@@ -6,6 +6,7 @@ namespace
 {
 constexpr size_t kLearnBlocks = 80, kKnownBlocks = 20, kSungBlocks = 100;       // a block starts every 0.1 s
 constexpr size_t kMostUndo = 100;
+constexpr juce::int64 kMostPreset = 1 << 25;                   // as much as a project: some plug-ins keep a lot
 
 struct Factory { const char *name, *says; std::vector<std::pair<Control, float>> set; };
 
@@ -112,7 +113,8 @@ void Board::learn (bool start)
 StudioLive Board::studio()
 {
     StudioLive l;
-    for (size_t i = 0; i < l.doing.size(); ++i) l.doing[i] = chain.doing[i];
+    for (size_t i = 0; i < l.doing.size(); ++i) { l.doing[i] = chain.doing[i]; l.wide[i] = chain.wide[i]; }
+    l.oneChannel = chain.oneChannel;
     for (size_t i = 0; i < l.shape.size(); ++i) l.shape[i] = chain.shapeNow[i];
     l.matchDb = chain.matchDb; l.matchKnown = chain.matchKnown;
 
@@ -155,10 +157,10 @@ bool Board::equal (const Settings& a, const Settings& b)
     return true;
 }
 
-void Board::remember (const Settings& s)
+void Board::remember (const Settings& s, const juce::var& guestsBefore)
 {
     auto& h = history[side == 'B'];
-    h.before.push_back (s);
+    h.before.push_back ({ s, guestsBefore });
     if (h.before.size() > kMostUndo) h.before.erase (h.before.begin());
     h.after.clear();
 }
@@ -189,21 +191,27 @@ void Board::endMove (Control c)
     if (partOfSound (c) && ! equal (atStart, read())) remember (atStart);
 }
 
+Board::Step Board::stepBack (const Step& to)
+{
+    Step from { read(), to.guests.isVoid() ? juce::var() : guests() };
+    if (! to.guests.isVoid()) bring (to.guests);
+    apply (to.set);
+    return from;
+}
+
 void Board::undoMove()
 {
     auto& h = history[side == 'B'];
     if (h.before.empty()) return;
-    h.after.push_back (read());
-    const auto s = h.before.back(); h.before.pop_back();
-    apply (s);
+    const auto to = h.before.back(); h.before.pop_back();
+    h.after.push_back (stepBack (to));
 }
 void Board::redoMove()
 {
     auto& h = history[side == 'B'];
     if (h.after.empty()) return;
-    h.before.push_back (read());
-    const auto s = h.after.back(); h.after.pop_back();
-    apply (s);
+    const auto to = h.after.back(); h.after.pop_back();
+    h.before.push_back (stepBack (to));
 }
 
 void Board::chooseSide (char s)
@@ -232,7 +240,14 @@ std::vector<PresetInfo> Board::presets()
     files.clear();
     for (const auto& f : presetFolder().findChildFiles (juce::File::findFiles, false, "*.json")) files.push_back (f);
     std::sort (files.begin(), files.end(), [] (const auto& a, const auto& b) { return a.getFileName().compareNatural (b.getFileName()) < 0; });
-    for (const auto& f : files) list.push_back ({ f.getFileNameWithoutExtension(), "Yours", true });
+    for (const auto& f : files)
+    {
+        juce::var v; juce::StringArray with;
+        if (f.getSize() <= kMostPreset && juce::JSON::parse (f.loadFileAsString(), v).wasOk())
+            if (const auto* all = v["plugins"].getArray()) for (auto& g : *all) with.addIfNotAlreadyThere (g["name"].toString().substring (0, 40));
+        with.removeEmptyStrings();
+        list.push_back ({ f.getFileNameWithoutExtension(), with.isEmpty() ? juce::String ("Yours") : "Yours, with " + with.joinIntoString (", "), true });
+    }
     return list;
 }
 
@@ -241,6 +256,7 @@ void Board::loadPreset (int index)
     problem = {};
     auto s = neutral();
     juce::String name;
+    juce::var chain_;
     if (index >= 0 && index < (int) factory().size())
     {
         name = factory()[(size_t) index].name;
@@ -249,18 +265,26 @@ void Board::loadPreset (int index)
     else if (const auto i = (size_t) (index - (int) factory().size()); index >= 0 && i < files.size())
     {
         juce::var v;
-        if (files[i].getSize() > (1 << 16) || juce::JSON::parse (files[i].loadFileAsString(), v).failed() || v["format"] != "vocallens-preset")
+        if (files[i].getSize() > kMostPreset || juce::JSON::parse (files[i].loadFileAsString(), v).failed() || v["format"] != "vocallens-preset")
         {
             problem = files[i].getFileName() + " is not a VocalLens preset.";
             return;
         }
         name = files[i].getFileNameWithoutExtension();
         s = fromObject (v["studio"]);
+        chain_ = v["plugins"];                                     // none in presets from before 0.4: those leave the plug-ins alone, like the ones that come with VocalLens
     }
     else return;
     const auto before = read();
+    juce::var guestsBefore;
+    if (chain_.isArray() && guests != nullptr)
+    {
+        guestsBefore = guests();
+        if (juce::JSON::toString (guestsBefore, true) == juce::JSON::toString (chain_, true)) guestsBefore = juce::var();
+        else bring (chain_);
+    }
     apply (s);
-    if (! equal (before, read())) remember (before);
+    if (! equal (before, read()) || ! guestsBefore.isVoid()) remember (before, guestsBefore);
     const juce::ScopedLock sl (own);
     presetName = name;
     chosen = read();
@@ -275,6 +299,7 @@ void Board::savePreset (const juce::String& wanted)
     const juce::var preset (o);
     o->setProperty ("format", "vocallens-preset");
     o->setProperty ("studio", toObject (read(), false));
+    if (guests != nullptr) o->setProperty ("plugins", guests());
     if (! presetFolder().createDirectory() || ! presetFolder().getChildFile (name + ".json").replaceWithText (juce::JSON::toString (preset)))
     {
         problem = "The preset could not be saved in " + presetFolder().getFullPathName() + ".";

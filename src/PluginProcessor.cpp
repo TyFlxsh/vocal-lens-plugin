@@ -45,6 +45,10 @@ VocalLensProcessor::VocalLensProcessor()
 {
     addParameter (level = new juce::AudioParameterFloat ({ "level", 1 }, "Voice level", { -kMostGain, kMostGain }, 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB").withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1); })));
+    cast.dial = [this] (Control c) { return board.value (c); };
+    cast.turn = [this] (Control c, float v) { board.beginMove (c); board.setValue (c, v); board.endMove (c); };
+    board.guests = [this] { return cast.toVar(); };
+    board.bring = [this] (const juce::var& v) { cast.fromVar (v); };
     for (auto& w : helper->wires) if (wire == nullptr && ! w.taken.exchange (true)) wire = &w;
     helper->addTimeSliceClient (this);
 }
@@ -84,6 +88,7 @@ void VocalLensProcessor::prepareToPlay (double sampleRate, int largestBlock)
         rate = sampleRate;                                      // a check at the old rate is stopped by useTimeSlice(), and is silent until then
     }
     chain.reset();
+    cast.prepare (rate.load());
     if (wire != nullptr) wire->open (rate.load());
     others.reset();
     others.lag = 2 * juce::jlimit (512, 16384, largestBlock);
@@ -91,9 +96,10 @@ void VocalLensProcessor::prepareToPlay (double sampleRate, int largestBlock)
     late.clear();
     lateAt = sideSounds = 0;
     sumVoice = sumSide = sumBoth = 0;
-    for (auto* r : { &voiceGain, &gate, &loopVoice, &loopBeat, &asBefore, &asChange }) r->reset (rate.load(), kGlide);
+    for (auto* r : { &voiceGain, &gate, &loopVoice, &loopBeat, &asBefore, &asChange, &asOne }) r->reset (rate.load(), kGlide);
     asBefore.setCurrentAndTargetValue (0.0f);
     asChange.setCurrentAndTargetValue (0.0f);
+    asOne.setCurrentAndTargetValue (0.0f);
     voiceGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (gainNow()));
     gate.setCurrentAndTargetValue (1.0f);
     loopVoice.setCurrentAndTargetValue (0.0f);
@@ -206,15 +212,21 @@ bool VocalLensProcessor::sideIsBeat (const float* const* voice, const float* con
 void VocalLensProcessor::listenAs (float* const* out, int outs, const float* const* raw, int numSamples) noexcept
 {
     const auto how = isNonRealtime() || checking ? Hearing::result : board.hearing();
-    if (isNonRealtime()) { asBefore.setCurrentAndTargetValue (0.0f); asChange.setCurrentAndTargetValue (0.0f); }
+    if (isNonRealtime()) { asBefore.setCurrentAndTargetValue (0.0f); asChange.setCurrentAndTargetValue (0.0f); asOne.setCurrentAndTargetValue (0.0f); }
     asBefore.setTargetValue (how == Hearing::before ? 1.0f : 0.0f);
     asChange.setTargetValue (how == Hearing::change ? 1.0f : 0.0f);
-    if (! asBefore.isSmoothing() && ! asChange.isSmoothing() && how == Hearing::result) return;
+    asOne.setTargetValue (how == Hearing::oneSpeaker ? 1.0f : 0.0f);
+    if (! asBefore.isSmoothing() && ! asChange.isSmoothing() && ! asOne.isSmoothing() && how == Hearing::result) return;
     const auto match = chain.matchGain();
     for (int i = 0; i < numSamples; ++i)
     {
         const auto b = asBefore.getNextValue(), d = asChange.getNextValue();
         for (int c = 0; c < outs; ++c) out[c][i] = (1 - b) * out[c][i] + (b * match - d) * raw[c][i];
+        if (const auto one = asOne.getNextValue(); outs > 1 && one > 0)
+        {
+            const auto side = 0.5f * one * (out[0][i] - out[1][i]);
+            out[0][i] -= side; out[1][i] += side;
+        }
     }
 }
 
@@ -223,6 +235,7 @@ void VocalLensProcessor::piece (float* const* out, int outs, const float* const*
     std::array<std::array<float, kPiece>, 2> before;            // what came in: for the fault watch, and to compare with
     for (size_t c = 0; c < 2; ++c) std::copy_n (out[c], numSamples, before[c].data());
     const float* raw[] { before[0].data(), before[1].data() };
+    const float *beatLate[2], *cabledLate[2];
     const bool onBeat = settings[cRole] > 0.5f;
     const auto place = pass && ! bypassed ? songAt : kNowhere;
 
@@ -231,11 +244,39 @@ void VocalLensProcessor::piece (float* const* out, int outs, const float* const*
     if (wire != nullptr && ! bypassed) wire->write (raw, numSamples, place, onBeat ? 1 : 0);
     else if (wire != nullptr) wire->side = -1;
     const bool any = others.read (helper->wires, wire, onBeat ? 0 : 1, rate.load(), place, copies, numSamples), cable = sideIsBeat (raw, beat, numSamples);
-    const auto* const* const cabled = beat;                       // what the second input says, for the ear check
+    const auto* const* cabled = beat;                             // what the second input says, for the ear check
     if (any && ! cable) beat = copies;
     byCopy = any && ! cable;
 
-    if (! bypassed) chain.process (out, outs, beat, numSamples, settings, bpm);
+    // Plug-ins that stand in for some of the chain. They may be late, and then everything the voice is compared with waits as long
+    std::array<std::array<float, kPiece>, 6> waits;
+    if (! bypassed)
+    {
+        auto left = settings;
+        cast.before (out, outs, numSamples, left, chain.help);
+        chain.extraDb = cast.runs() ? chain.extraDb : 0;
+        const float* from[] { raw[0], raw[1], beat[0], beat[1], cabled[0], cabled[1] };
+        float* to[6];
+        for (size_t c = 0; c < 6; ++c) { std::copy_n (from[c], numSamples, waits[c].data()); to[c] = waits[c].data(); }
+        cast.wait (to, 6, numSamples);
+        if (cast.late() > 0)
+        {
+            for (size_t c = 0; c < 2; ++c) std::copy_n (waits[c].data(), numSamples, before[c].data());
+            for (size_t c = 0; c < 2; ++c) { beatLate[c] = waits[c + 2].data(); cabledLate[c] = waits[c + 4].data(); }
+            beat = beatLate; cabled = cabledLate;
+        }
+        chain.process (out, outs, beat, numSamples, left, bpm);
+        cast.after (out, outs, numSamples, chain);
+    }
+    else if (getLatencySamples() > 0)                            // the host has told everybody else to wait for this voice
+    {
+        float* to[6];
+        for (size_t c = 0; c < 6; ++c) { std::copy_n (raw[c % 2], numSamples, waits[c].data()); to[c] = waits[c].data(); }
+        cast.rest();
+        cast.wait (to, 6, numSamples);
+        for (size_t c = 0; c < 2; ++c) std::copy_n (waits[c].data(), numSamples, before[c].data());
+        for (int c = 0; c < outs; ++c) std::copy_n (waits[(size_t) c].data(), numSamples, out[c]);
+    }
 
     if (! isNonRealtime())                                      // an export runs many times faster: it does not need a picture, only the processor
     {
@@ -249,6 +290,12 @@ void VocalLensProcessor::piece (float* const* out, int outs, const float* const*
                 then[(size_t) c][(size_t) i] = late.getSample (c, from < 0 ? from + late.getNumSamples() : from);
             }
         if (any && ! cable) for (int c = 0; c < 4; ++c) now[c] = then[(size_t) c].data();
+        std::array<float, kPiece> one;
+        if (board.hearing() == Hearing::oneSpeaker)             // the picture follows the ear: this is where something gets lost
+        {
+            for (int i = 0; i < numSamples; ++i) one[(size_t) i] = 0.5f * (now[0][i] + now[1][i]);
+            now[0] = now[1] = one.data();
+        }
         if (onBeat) toMeters (beat, now, beat, numSamples);     // here the voice is the other input
         else        toMeters (now, beat, now + 2, numSamples);
     }
@@ -263,6 +310,7 @@ void VocalLensProcessor::piece (float* const* out, int outs, const float* const*
     wasRecording = record;
     jumped = false;
     listenAs (out, outs, raw, numSamples);
+    if (! bypassed) cast.fade (out, outs, numSamples);
     if (songAt != kNowhere) songAt += numSamples;
 
     const auto* next = sound.look();
@@ -350,7 +398,7 @@ int VocalLensProcessor::useTimeSlice()
             const float* voice[] { queue.getReadPointer (0, start), queue.getReadPointer (1, start) };
             const float* beat[]  { queue.getReadPointer (2, start), queue.getReadPointer (3, start) };
             const float* raw[]   { queue.getReadPointer (4, start), queue.getReadPointer (5, start) };
-            meter.add (voice, beat, size);
+            meter.add (voice, beat, size, raw);
             board.add (raw, beat, size);
             if (songPlays && ! onBeat) faults.add (raw, beat, size, rate.load());
         }
@@ -360,7 +408,7 @@ int VocalLensProcessor::useTimeSlice()
     {
         const float* nothing[] { kNothing.data(), kNothing.data() };
         for (auto left = (int) (rate.load() * sinceLast * 0.001); left > 0; left -= kPiece)
-            meter.add (nothing, nothing, juce::jmin (left, kPiece));
+            meter.add (nothing, nothing, juce::jmin (left, kPiece), nothing);
     }
 
     const auto take = recording.current();
@@ -668,6 +716,7 @@ void VocalLensProcessor::getStateInformation (juce::MemoryBlock& out)
     o->setProperty ("version", 2);
     o->setProperty ("voice_level_db", gainNow());
     o->setProperty ("studio", board.toVar());
+    if (const auto guests = cast.toVar(); guests.size() > 0) o->setProperty ("plugins", guests);
     o->setProperty ("window_width", windowWidth.load());
     o->setProperty ("window_height", windowHeight.load());
     {
@@ -680,7 +729,7 @@ void VocalLensProcessor::getStateInformation (juce::MemoryBlock& out)
 
 void VocalLensProcessor::setStateInformation (const void* data, int size)
 {
-    if (data == nullptr || size <= 0 || size > (1 << 20)) return;
+    if (data == nullptr || size <= 0 || size > (1 << 25)) return;
     juce::var state;
     if (juce::JSON::parse (juce::String::createStringFromData (data, size), state).failed() || state["format"] != "vocallens-plugin") return;
 
@@ -691,8 +740,8 @@ void VocalLensProcessor::setStateInformation (const void* data, int size)
         return std::isfinite (x) ? juce::jlimit (low, high, x) : otherwise;
     };
     const auto gain = (float) number ("voice_level_db", -kMostGain, kMostGain, 0.0);
-    windowWidth  = (int) number ("window_width", 900, 2000, 1000);
-    windowHeight = (int) number ("window_height", 560, 1280, 640);
+    windowWidth  = (int) number ("window_width", 900, 2000, 1120);
+    windowHeight = (int) number ("window_height", 560, 1280, 700);
     {
         const ScopedLock sl (lock);
         backToLive ({});                                        // a check belongs to the mix that was there before
@@ -702,6 +751,7 @@ void VocalLensProcessor::setStateInformation (const void* data, int size)
         ++stateNumber;
         stateGain = gain;
     }
+    cast.fromVar (state["plugins"]);
     board.fromVar (state["studio"]);                          // a project from version 0.1 has none, and sounds as it did
     *level = gain;                                              // after the lock and the count: see useResult()
 }

@@ -50,7 +50,7 @@ float voiceAt (double t, double hz = 180)
 }
 
 Settings with (std::initializer_list<std::pair<Control, float>> set) { auto s = neutral(); for (auto [c, v] : set) s[(size_t) c] = v; return s; }
-Settings everything() { return with ({ { cLowCut, 90 }, { cQuiet, 60 }, { cSmooth, 60 }, { cEss, 60 }, { cRide, 60 }, { cPress, 60 }, { cBody, 2 }, { cPresence, 3 }, { cAir, 3 }, { cWarm, 50 }, { cRoom, 60 }, { cReverb, 40 }, { cEcho, 40 } }); }
+Settings everything() { return with ({ { cLowCut, 90 }, { cQuiet, 60 }, { cSmooth, 60 }, { cEss, 60 }, { cRide, 60 }, { cPress, 60 }, { cBody, 2 }, { cPresence, 3 }, { cAir, 3 }, { cWarm, 50 }, { cRoom, 60 }, { cReverb, 40 }, { cEcho, 40 }, { cWidth, 60 }, { cWideLow, 150 } }); }
 
 Buffer run (Chain& chain, const Buffer& voice, const Buffer& side, const Settings& s, double, int block = 512, int channels = 2, juce::Random* random = nullptr)
 {
@@ -351,6 +351,44 @@ int main (int argc, char** argv)
         const auto wild = run (noise (48000, 30, 0.5f, 8), silence (48000, 30), with ({ { cReverb, 100 }, { cReverbSize, 6 }, { cEcho, 100 }, { cEchoRepeat, 90 }, { cDuck, 0 } }), 48000);
         note ("30 s of loud noise at most " + dB (20 * std::log10 (wild.getMagnitude (0, wild.getNumSamples()))));
         expect (wild.getMagnitude (0, wild.getNumSamples()) < 30, "it builds up");
+    });
+
+    test ("Wide: opens the voice, and one speaker plays what it played before", []
+    {
+        const auto mono = [] (const Buffer& b) { Buffer m (1, b.getNumSamples()); for (int i = 0; i < b.getNumSamples(); ++i) m.setSample (0, i, 0.5f * (b.getSample (0, i) + b.getSample (1, i))); return m; };
+        const auto largest = [] (const Buffer& a, const Buffer& b) { float most = 0; for (int i = 0; i < a.getNumSamples(); ++i) most = juce::jmax (most, std::abs (a.getSample (0, i) - b.getSample (0, i))); return most; };
+        const auto widthOf = [] (const Buffer& b, int from = 48000) { double m = 1e-20, s = 0; for (int i = from; i < b.getNumSamples(); ++i) { m += juce::square ((double) b.getSample (0, i) + b.getSample (1, i)); s += juce::square ((double) b.getSample (0, i) - b.getSample (1, i)); } return std::sqrt (s / (m + s)); };
+        const auto centre = make (48000, 6, [] (int, double t) { return voiceAt (t); }), doubles = make (48000, 6, [] (int c, double t) { return voiceAt (t + 0.013 * c, 180 + 1.5 * c); });
+        const auto nobody = silence (48000, 6);
+        double before = -1;
+        for (const auto w : { 0.0f, 25.0f, 50.0f, 100.0f })
+        {
+            Chain c; c.prepare (48000);
+            const auto out = run (c, centre, nobody, with ({ { cWidth, w } }), 48000);
+            const auto wide = widthOf (out);
+            note (String (w, 0) + "%: " + String (wide, 2));
+            expect (wide > before, "not wider"); before = wide;
+            expect (largest (mono (out), mono (centre)) < 1e-6f, "one speaker plays something else");
+            expect (std::abs (c.wide[(size_t) Module::wide] - wide) < 0.06 && c.wide[(size_t) Module::room] < 1e-4f, "the picture is wrong");
+        }
+        expect (before > 0.6 && before < 0.75, "the end of the dial");
+        // As loud in every pitch as the voice: nothing about it is coloured
+        { const auto out = run (centre, nobody, with ({ { cWidth, 100 } }), 48000); Buffer s (2, out.getNumSamples()); for (int i = 0; i < s.getNumSamples(); ++i) s.setSample (0, i, 0.5f * (out.getSample (0, i) - out.getSample (1, i)));
+          double worst = 0; for (const auto hz : { 540.0, 1080.0, 2160.0, 4320.0, 8640.0 }) worst = juce::jmax (worst, std::abs (toneAt (s, hz, 48000, 96000, 40000) - toneAt (centre, hz, 48000, 96000, 40000)));
+          note ("sides against middle at most " + dB (worst)); expect (worst < 3, "coloured"); }
+        for (const auto w : { -50.0f, -100.0f, 70.0f })
+        {
+            const auto out = run (doubles, nobody, with ({ { cWidth, w } }), 48000);
+            note (String (w, 0) + "% on doubles: " + String (widthOf (doubles), 2) + " to " + String (widthOf (out), 2));
+            expect (largest (mono (out), mono (doubles)) < 1e-6f, "one speaker, doubles");
+            expect (w > 0 ? widthOf (out) > widthOf (doubles) : w < -99 ? widthOf (out) < 1e-5 : widthOf (out) < widthOf (doubles), "doubles");
+        }
+        // Centre below: low sides go, high ones stay
+        const auto low = make (48000, 3, [] (int c, double t) { return (c ? -1 : 1) * 0.1f * sine (80, t); }), high = make (48000, 3, [] (int c, double t) { return (c ? -1 : 1) * 0.1f * sine (3000, t); });
+        const auto lost = [&] (const Buffer& b) { return rmsDb (run (b, silence (48000, 3), with ({ { cWideLow, 250 } }), 48000), 96000, 40000) - rmsDb (b, 96000, 40000); };
+        note ("centre below 250 Hz: " + dB (lost (low)) + " at 80 Hz, " + dB (lost (high)) + " at 3 kHz");
+        expect (lost (low) < -15 && std::abs (lost (high)) < 0.2, "centre below");
+        expect (identical (run (centre, nobody, with ({ { cWidth, 80 }, { cWideLow, 200 } }), 48000, 512, 1), centre), "one channel cannot be opened, and is left alone");
     });
 
     test ("moving any control makes no click", []

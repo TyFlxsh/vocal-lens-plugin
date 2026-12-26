@@ -37,6 +37,7 @@ struct Live                                 // what the plug-in hears now
     bool  overKnown   = false;              // enough singing over the beat to say how they relate
     float voiceOverBeatDb = 0;              // LU, while singing, over about the last 10 s of singing
     Curve voice {}, beat {};                // smoothed for the eye
+    Curve before {};                        // the voice as it came in, before anything here touched it
     std::vector<Warning> warnings;
     float gainDb = 0;                       // the change in use on the voice. 0 leaves the sound untouched
 };

@@ -40,14 +40,14 @@ class LiveMeter
 public:
     void prepare (double sampleRate);
     // Two channels each. The voice comes as it is before the plug-in's gain, so that a new gain shows at once.
-    void add (const float* const* voice, const float* const* beat, int numSamples);
+    void add (const float* const* voice, const float* const* beat, int numSamples, const float* const* before = nullptr);
 
     void read (Live&, float gainDb) const;
     bool yourTone (Curve&, float gainDb) const;
 
 private:
     PowerMeter power, above;                            // above: without the deep bass, for the voice over the beat, which is compared between songs
-    ToneMeter tone;
+    ToneMeter tone, untouched;
     std::deque<Powers> hops, hopsAbove;                 // the last 400 ms
     std::deque<float> peaks;                            // one per hop, the last 2 s
     std::deque<Powers> recent, recentAbove;             // blocks: the last 3 s, the last minute

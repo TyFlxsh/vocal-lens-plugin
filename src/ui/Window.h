@@ -11,7 +11,7 @@ class Window : public juce::Component, private juce::Timer
 public:
     enum class Page { studio, check };
 
-    Window (Coach&, Studio&);
+    Window (Coach&, Studio&, Picker&);
     void show (Page);
     juce::Component& shown()                { return page == Page::studio ? static_cast<juce::Component&> (studioView) : coachView; }
     void resized() override;

@@ -5,33 +5,44 @@
 
 namespace vl::ui
 {
-namespace colour
+// One colour world: under the voice, five stripes of sound sung earlier, the sky. Ink stands on all of them (4.6:1 or more),
+// the pale second stripe stands on ink, and the colour of change stands on the first (3:1 or more). A test keeps it so.
+struct Skin
 {
-    // Contrast on dark, WCAG: ink 18.2, ink2 11.4, ink3 7.8, edge 4.7. All blues share one hue, so nothing drifts to cyan.
-    inline const juce::Colour dark    { 0xff04060c }, surface { 0xff0a101c }, raised  { 0xff121b2e }, line    { 0xff22304d },
-                              edge    { 0xff6079ae }, ink     { 0xffedf3ff }, ink2    { 0xffb4c3e2 }, ink3    { 0xff8fa1c8 },
-                              blue900 { 0xff0b1a40 }, blue500 { 0xff2b5cf0 }, blue400 { 0xff6e9aff }, blue300 { 0xff9dbeff },
-                              warn    { 0xffffb95e };       // the only warm colour: this needs you
-}
+    std::array<juce::Colour, 7> stripe;
+    juce::Colour ink, change;
+    juce::Colour paper() const              { return stripe[0]; }
+    juce::Colour pale() const               { return stripe[1]; }
+};
+constexpr int kBeatWorld = 10, kWorlds = 11;                // 0 to 9: the tools, in their order
+const Skin& skinOf (int world);
 
-juce::Font font (float size, bool bold = false);
+juce::Font font (float size, int weight = 400);             // weight: 300 to 700, it slides
 juce::String utf8 (const char*);
 bool calm();                                                // Windows is set to show no animations
-void paintName (juce::Graphics&, float u);                  // mark and name, top left of every page
 inline bool pretendCalm = false;                            // for the test
+inline float ease (float speed, float seconds)              { return calm() ? 1.0f : 1.0f - std::exp (-speed * seconds); }
+inline float mix (float a, float b, float t)                { return a + (b - a) * t; }
+inline float clamp (float x)                                { return juce::jlimit (0.0f, 1.0f, x); }
 
-// What the window scales, and what the snapshot test asks: is anything cut off?
+// What the window scales and dresses, and what the snapshot test asks: is anything cut off?
 struct Scaled
 {
     virtual ~Scaled() = default;
-    virtual bool fits() const { return true; }
+    virtual bool fits() const               { return true; }
+    virtual bool tick (float)               { return false; }       // moves a hover or a press on by this many seconds. True if there is something new to draw
+    float size (float design) const         { return juce::jmax (12.5f, design * u); }           // of text: never too small to read
+    juce::Colour words() const              { return onFloor ? skin->pale() : skin->ink; }
+    juce::Colour under() const              { return onFloor ? skin->ink : skin->paper(); }
     float u = 1.0f;                                         // size of one design pixel
+    const Skin* skin = &skinOf (0);
+    bool onFloor = false;                                   // on the dark floor instead of on the stripes
 };
 
 class Text : public juce::Component, public Scaled
 {
 public:
-    Text (float size, bool bold, juce::Colour, juce::Justification = juce::Justification::topLeft);
+    Text (float size, int weight, juce::Justification = juce::Justification::topLeft);
     bool set (const juce::String&);                         // true if the words changed
     int  heightFor (int width) const;
     int  widthOf() const;                                   // on one line
@@ -41,10 +52,9 @@ public:
 
 private:
     juce::TextLayout layoutFor (int width) const;
-    juce::String words;
-    float size;
-    bool bold;
-    juce::Colour colour;
+    juce::String shown;
+    float design;
+    int weight;
     juce::Justification place;
 };
 
@@ -52,7 +62,7 @@ private:
 struct Ring
 {
     void gained (juce::Component::FocusChangeType);
-    void paint (juce::Graphics&, juce::Component&, float corner) const;
+    void paint (juce::Graphics&, const juce::Component&, juce::Colour) const;
     bool on = false;
     static inline bool keyboard = false;                    // the last thing the user touched was a key
 };
@@ -62,8 +72,8 @@ constexpr int kRing = 4;                                    // room around a con
 class Button : public juce::Button, public Scaled
 {
 public:
-    enum class Kind { main, plain, quiet, side };
-    enum class Icon { none, play, stop, undo, redo, before, after, warn };
+    enum class Kind { main, plain, quiet, side };           // side: one giant letter that grows while it plays
+    enum class Icon { none, play, stop, before, after, warn, up };
 
     Button (const juce::String& text, Kind);
     void place (juce::Rectangle<int> visible)  { setBounds (visible.expanded (kRing)); }
@@ -73,17 +83,21 @@ public:
     int  widthFor() const;
     void mayShorten()                          { shortens = true; }          // names people give may be longer than the button
     bool fits() const override;
+    bool tick (float) override;
     bool keyPressed (const juce::KeyPress&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void focusGained (FocusChangeType) override;
     void paintButton (juce::Graphics&, bool over, bool down) override;
+    float design = 15;                                      // text size
+    juce::Justification lies { juce::Justification::centred };
 
-private:
-    float textSize() const;
+protected:
+    void paintFace (juce::Graphics&, juce::Rectangle<float>, juce::Colour, int weight) const;
     Kind kind;
     Icon icon = Icon::none;
     juce::String note;
     bool shortens = false;
+    float heat = 0, lit = 0, press = 0, grow = 0, speed = 0;            // under the mouse, chosen, held. grow: the giant letter's spring
     Ring ring;
 };
 

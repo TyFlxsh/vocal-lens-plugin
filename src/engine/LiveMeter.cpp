@@ -138,9 +138,10 @@ void LiveMeter::prepare (double sampleRate)
     power.prepare (sampleRate);
     above.prepare (sampleRate, true);
     tone.prepare (sampleRate, true);
+    untouched.prepare (sampleRate, true);
 }
 
-void LiveMeter::add (const float* const* voice, const float* const* beat, int numSamples)
+void LiveMeter::add (const float* const* voice, const float* const* beat, int numSamples, const float* const* before)
 {
     const auto push = [] (auto& list, const auto& x, size_t most) { list.push_back (x); if (list.size() > most) list.pop_front(); };
     const auto pushBlock = [&push] (std::deque<Powers>& hopList, bool& even, const Powers& hop, std::deque<Powers>& blockList, size_t most)
@@ -154,6 +155,7 @@ void LiveMeter::add (const float* const* voice, const float* const* beat, int nu
     };
 
     tone.add (voice, beat, numSamples);
+    if (before != nullptr) untouched.add (before, beat, numSamples);
     power.add (voice, beat, numSamples, [&] (const Powers& p, float peak)
     {
         push (peaks, peak, kTwoSecondsOfHops);
@@ -191,6 +193,7 @@ void LiveMeter::read (Live& live, float gainDb) const
 
     live.voice = ToneMeter::toDb (tone.now, g, true, false);
     live.beat  = ToneMeter::toDb (tone.now, g, false, true);
+    live.before = ToneMeter::toDb (untouched.now, 1.0, true, false);
 }
 
 bool LiveMeter::yourTone (Curve& c, float gainDb) const

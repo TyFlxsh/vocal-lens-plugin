@@ -8,8 +8,8 @@
 
 namespace vl
 {
-enum class Module { clean, smooth, ess, ride, press, tone, warm, room, space };      // in the order the sound runs through them
-constexpr int kModules = 9;
+enum class Module { clean, smooth, ess, ride, press, tone, warm, room, wide, space };      // in the order the sound runs through them
+constexpr int kModules = 10;
 
 enum Control                                                    // also the order in which a host lists them. Add new ones at the end only
 {
@@ -17,6 +17,7 @@ enum Control                                                    // also the orde
     cLowCut, cQuiet, cSmooth, cSmoothFocus, cEss, cEssHz, cRide, cRideBeat, cPress, cPressSpeed, cPressMix,
     cBody, cPresence, cAir, cWarm, cRoom, cReverb, cReverbSize, cEcho, cEchoTime, cEchoRepeat, cDuck,
     cCleanOn, cSmoothOn, cEssOn, cRideOn, cPressOn, cToneOn, cWarmOn, cRoomOn, cSpaceOn,
+    cWidth, cWideLow, cWideOn,
     kControls
 };
 
@@ -63,23 +64,28 @@ inline constexpr std::array<ControlInfo, kControls> kControlInfo {{
     { "press_on",  "Press on",   "", 0, 1, 1, 0.5f, Module::press,  "" }, { "tone_on",   "Tone on",   "", 0, 1, 1, 0.5f, Module::tone,   "" },
     { "warm_on",   "Warm on",    "", 0, 1, 1, 0.5f, Module::warm,   "" }, { "room_on",   "Uncover on","", 0, 1, 1, 0.5f, Module::room,   "" },
     { "space_on",  "Space on",   "", 0, 1, 1, 0.5f, Module::space,  "" },
+    { "width",        "Width",           "%",  -100, 100, 0, 0,            Module::wide,   "Turned right it opens the voice, turned left it folds doubles into one point. One speaker lets you hear what a phone plays." },
+    { "wide_low",     "Centre below",    "Hz", kNoCut, 500, kNoCut, 150,   Module::wide,   "Keeps the deep part of the voice in the middle." },
+    { "wide_on",      "Wide on",         "",   0, 1, 1, 0.5f,              Module::wide,   "" },
 }};
 
-inline constexpr bool isSwitch (int c)          { return c == cRole || c >= cCleanOn; }
-inline constexpr Control switchOf (Module m)    { return (Control) (cCleanOn + (int) m); }
+inline constexpr bool isSwitch (int c)          { return c == cRole || (c >= cCleanOn && c <= cSpaceOn) || c == cWideOn; }
+inline constexpr Control switchOf (Module m)    { return m == Module::wide ? cWideOn : m == Module::space ? cSpaceOn : (Control) (cCleanOn + (int) m); }
 inline constexpr bool partOfSound (int c)       { return c > cBeatAt; }        // what presets, A/B and undo hold. Not where the copy sits, or how loud things come in
 
 using Settings = std::array<float, kControls>;                  // real values, in the units above
 inline Settings neutral()                       { Settings s {}; for (size_t i = 0; i < kControls; ++i) s[i] = kControlInfo[i].usual; return s; }
 
-enum class Hearing { result, before, change };                  // before: the untouched voice, as loud as the result. change: only what is different
+enum class Hearing { result, before, change, oneSpeaker };      // before: the untouched voice, as loud as the result. change: only what is different. oneSpeaker: the result, both sides added up
 
 constexpr int kShapeBands = 48;                                 // the moving filter: six bands per octave from 80 Hz
 inline float shapeHz (int band)                 { return 80.0f * std::pow (2.0f, (float) band / 6.0f); }
 
 struct StudioLive
 {
-    std::array<float, kModules> doing {};                       // dB each module turns up or down now. warm: how loud its harmonics are, space: how loud the tail is, dB under the voice
+    std::array<float, kModules> doing {};                       // dB each module turns up or down now. warm: how loud its harmonics are, space: how loud the tail is, dB under the voice. wide: how loud the sides are against the middle
+    std::array<float, kModules> wide {};                        // how much of the sound after each module is in the sides: 0 one point, 0.7 two unrelated sides, 1 nothing but sides. Its square is the share of the power that one speaker does not play
+    bool  oneChannel = false;                                   // a mono track: nothing can be opened
     std::array<float, kShapeBands> shape {};                    // dB of the moving filter now
     float matchDb = 0;                                          // how much louder the result is than the untouched voice
     bool  matchKnown = false;

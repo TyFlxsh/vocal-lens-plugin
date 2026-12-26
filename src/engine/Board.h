@@ -36,13 +36,19 @@ public:
     void  loadPreset (int) override;
     void  savePreset (const juce::String&) override;
 
+    // Set by the processor: the plug-ins behind the tools, with their settings and what was learned. A preset of yours carries them
+    std::function<juce::var()> guests;
+    std::function<void (const juce::var&)> bring;
+
     static juce::File presetFolder();
     static inline juce::File presetFolderForTests;
 
 private:
-    struct History { std::vector<Settings> before, after; };
+    struct Step { Settings set; juce::var guests; };            // guests: only where they were changed as well
+    struct History { std::vector<Step> before, after; };
+    Step stepBack (const Step&);                                // goes there, and says how to come back
     static bool equal (const Settings&, const Settings&);
-    void remember (const Settings&);
+    void remember (const Settings&, const juce::var& guestsBefore = {});
     void apply (const Settings&);                               // only what is part of the sound
     Settings fromObject (const juce::var&) const;
     static juce::var toObject (const Settings&, bool all);

@@ -65,7 +65,8 @@ struct MadeUpCoach : Coach
     {
         l.hostPlaying = l.voiceHeard = l.beatArrived = l.singing = l.overKnown = true;
         l.voiceLufs = -21; l.beatLufs = -18.5f; l.voicePeakDb = -7; l.voiceOverBeatDb = -2.6f;
-        l.voice = madeUpVoice (0); l.beat = madeUpBeat (0);
+        l.voice = l.before = madeUpVoice (0); l.beat = madeUpBeat (0);
+        for (int i = 0; i < kBands; ++i) l.before[(size_t) i] += hump (ui::hzOf (i), 330, 5, 0.4f) - hump (ui::hzOf (i), 5000, 4, 0.8f);
     }
     void addReference (bool voiceKnown)
     {
@@ -77,7 +78,7 @@ struct MadeUpCoach : Coach
     Live live() override
     {
         ++asked;
-        if (moving) { time += 1.0f / 30.0f; l.voice = madeUpVoice (time); l.beat = madeUpBeat (time); }
+        if (moving) { time += 1.0f / 30.0f; l.voice = l.before = madeUpVoice (time); l.beat = madeUpBeat (time); }
         return l;
     }
     Check check() override          { return c; }
@@ -143,13 +144,53 @@ struct MadeUpStudio : Studio
 
     void working()
     {
-        for (const auto& [c, v] : std::vector<std::pair<Control, float>> { { cLowCut, 95.0f }, { cSmooth, 40.0f }, { cEss, 45.0f }, { cRide, 35.0f }, { cPress, 55.0f }, { cPresence, 2.5f }, { cAir, 4.0f }, { cBody, -2.0f }, { cWarm, 25.0f }, { cRoom, 45.0f }, { cReverb, 30.0f }, { cEcho, 20.0f } }) s[(size_t) c] = v;
+        for (const auto& [c, v] : std::vector<std::pair<Control, float>> { { cLowCut, 95.0f }, { cSmooth, 40.0f }, { cEss, 45.0f }, { cRide, 35.0f }, { cPress, 55.0f }, { cPresence, 2.5f }, { cAir, 4.0f }, { cBody, -2.0f }, { cWarm, 25.0f }, { cRoom, 45.0f }, { cWidth, 55.0f }, { cWideLow, 160.0f }, { cReverb, 30.0f }, { cEcho, 20.0f } }) s[(size_t) c] = v;
         l.learned = l.canUndo = l.canRedo = l.sidesDiffer = l.matchKnown = true;
         l.matchDb = 2.3f; l.preset = "Melodic and wide *";
-        l.doing = { 0, -3.4f, -5, 2.6f, -4.2f, 0, -22, 3.8f, -19 };
+        l.doing = { 0, -3.4f, -5, 2.6f, -4.2f, 0, -22, 3.8f, -7, -19 };
+        l.wide = { 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.04f, 0.05f, 0.05f, 0.42f, 0.5f };
         for (int i = 0; i < kShapeBands; ++i) l.shape[(size_t) i] = MadeUpCoach::hump (shapeHz (i), 2100, 4, 0.7f) - MadeUpCoach::hump (shapeHz (i), 3300, 5, 0.12f) - MadeUpCoach::hump (shapeHz (i), 820, 3.4f, 0.12f) - MadeUpCoach::hump (shapeHz (i), 420, 1.6f, 0.8f);
     }
 };
+
+struct MadeUpPicker : Picker
+{
+    std::array<Place, kSeats> at;
+    std::array<std::vector<PlugIn>, 6> list;
+    Looking l;
+    juce::StringArray log;
+    MadeUpPicker()
+    {
+        list[(size_t) Role::eq] = { { "Clear EQ", "Somebody", "e1" }, { "Old Tube EQ", "Another", "e2" } };
+        list[(size_t) Role::comp] = { { "Fast 76", "Somebody", "c1" }, { "Slow Opto 2", "Another", "c2" }, { "A compressor whose maker could not stop writing its name", "A maker with a long name, too", "c3" }, { "Glue", "Somebody", "c4" }, { "Bus", "Somebody", "c5" }, { "Tube 670", "Another", "c6" }, { "Clean Comp", "Another", "c7" } };
+        list[(size_t) Role::ess] = { { "Sharp S", "Another", "s1" } };
+        list[(size_t) Role::warm] = { { "Tape", "Another", "w1" } };
+        list[(size_t) Role::wide] = { { "Side Opener", "Somebody", "o1" }, { "Double Voice", "Another", "o2" } };
+    }
+    void look (bool) override                                    { log.add ("look"); }
+    Looking looking() override                              { return l; }
+    std::vector<PlugIn> found (Role r) override             { return list[(size_t) r]; }
+    Place place (int s) override                            { return at[(size_t) s]; }
+    void choose (int s, const juce::String& id) override    { log.add ("choose " + juce::String (s) + " " + id); at[(size_t) s] = {}; if (id.isNotEmpty()) sits (s, id); }
+    void openWindow (int s) override                        { log.add ("window " + juce::String (s)); }
+    void sits (int s, const juce::String& id, Place::State state = Place::State::ready)
+    {
+        auto& p = at[(size_t) s];
+        p.state = state; p.id = id; p.progress = 0.4f;
+        for (auto& i : list[(size_t) roleOf (s)]) if (i.id == id) p.name = i.name;
+        if (state != Place::State::ready) return;
+        if (roleOf (s) == Role::eq) { p.helped = true; p.holds = { { "Body", "Low Shelf Gain, Low Shelf Freq" }, { "Air", "High Shelf Gain" } }; }
+        else p.holds = { { kControlInfo[(size_t) (roleOf (s) == Role::comp ? cRide : roleOf (s) == Role::ess ? cEss : roleOf (s) == Role::warm ? cWarm : roleOf (s) == Role::wide ? cWidth : cReverbSize)].name, s == seatComp1 ? "Input" : "Peak Reduction" } };
+    }
+};
+
+static void save (const juce::File& folder, const juce::Image& image, const juce::String& name)
+{
+    const auto file = folder.getChildFile (name + ".png");
+    file.deleteFile();
+    juce::FileOutputStream out (file);
+    expect (juce::PNGImageFormat().writeImageToStream (image, out), "cannot write " + file.getFullPathName());
+}
 
 //==============================================================================
 // Stands in for the window FL Studio gives us: real mouse and key events, no window on the screen, no focus taken from anyone.
@@ -192,7 +233,7 @@ struct NoWindow : juce::ComponentPeer
 
 struct Host : juce::Component
 {
-    explicit Host (MadeUpCoach& c, bool studioPage = false) : coach (c), window (c, studio), view (studioPage ? *window.getChildComponent (1) : *window.getChildComponent (0))
+    explicit Host (MadeUpCoach& c, bool studioPage = false) : coach (c), window (c, studio, picker), view (studioPage ? *window.getChildComponent (1) : *window.getChildComponent (0))
     {
         window.show (studioPage ? Window::Page::studio : Window::Page::check);
         addAndMakeVisible (window);
@@ -208,6 +249,7 @@ struct Host : juce::Component
 
     MadeUpCoach& coach;
     MadeUpStudio studio;
+    MadeUpPicker picker;
     Window window;
     juce::Component& view;                                  // the page under test
     CoachView& check() { return dynamic_cast<CoachView&> (view); }
@@ -296,11 +338,20 @@ static void checkLayout (Host& host, const juce::String& where)
         if (auto* s = dynamic_cast<ui::Scaled*> (child))
             expect (s->fits(), name + " is cut off");
         expect (host.view.getLocalBounds().contains (child->getBounds()), name + " leaves the window");
-        if (dynamic_cast<ui::ModuleCard*> (child) != nullptr || dynamic_cast<ui::ToneLine*> (child) != nullptr) continue;      // these lie under or over others on purpose
-        if (dynamic_cast<ui::Picture*> (child) == nullptr)
-            seen.push_back (child);
-        else
-            expect (child->getHeight() >= 150, name + " is only " + juce::String (child->getHeight()) + " high");
+        if (! child->isAccessible() || dynamic_cast<ui::PresetList*> (child) != nullptr) continue;      // these lie under or over others on purpose
+        if (auto* curtain = dynamic_cast<ui::PickerView*> (child))
+        {
+            for (auto* a : curtain->getChildren())
+            {
+                if (! a->isVisible()) continue;
+                if (auto* s = dynamic_cast<ui::Scaled*> (a)) expect (s->fits(), where + ": " + a->getTitle() + " is cut off");
+                expect (curtain->getLocalBounds().contains (a->getBounds()), where + ": " + a->getTitle() + " leaves the curtain");
+                for (auto* b : curtain->getChildren()) if (b > a && b->isVisible()) expect (! a->getBounds().reduced (ui::kRing).intersects (b->getBounds().reduced (ui::kRing)), where + ": " + a->getTitle() + " overlaps " + b->getTitle());
+            }
+            for (auto* c : host.view.getChildren()) if (c != child && c->isVisible() && c->isAccessible() && dynamic_cast<ui::PresetList*> (c) == nullptr) expect (! curtain->getBounds().intersects (c->getBounds().reduced (ui::kRing)), where + ": the curtain covers " + c->getTitle());
+            continue;
+        }
+        seen.push_back (child);
     }
     for (size_t i = 0; i < seen.size(); ++i)
         for (size_t k = i + 1; k < seen.size(); ++k)
@@ -373,6 +424,16 @@ static std::vector<StudioState> studioStates()
         { "47_studio_problem", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.l.problem = "The preset could not be saved in C:/Users/Somebody/Documents/VocalLens/Presets."; }, [] (Host& h) { click (h, "Open Tone", true); } },
         { "55_studio_no_beat", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); c.l.beatArrived = c.l.overKnown = false; }, {} },
         { "56_studio_beat_heard", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.s[cRole] = 1; c.l.beatByCopy = true; }, {} },
+        { "57_studio_picker_own",   [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); }, [] (Host& h) { click (h, "Open Ride", true); run (700); click (h, "Runs on VocalLens: choose a plug-in"); run (600); } },
+        { "58_studio_picker_two",   [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); }, [] (Host& h) { h.picker.sits (seatComp1, "c1"); h.picker.sits (seatComp2, "c2"); click (h, "Open Ride", true); run (700); click (h, "Runs on Fast 76 + Slow Opto 2: choose a plug-in"); run (600); } },
+        { "59_studio_picker_eq",    [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); }, [] (Host& h) { h.picker.sits (seatEq, "e2"); h.picker.l = { true, 43, 210 }; click (h, "Open Tone", true); run (700); click (h, "Runs on Old Tube EQ: choose a plug-in"); run (600); } },
+        { "60_studio_picker_learns", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); }, [] (Host& h) { h.picker.sits (seatComp1, "c3", Place::State::learning); click (h, "Open Ride", true); run (900); click (h, "Runs on " + h.picker.at[seatComp1].name + " (learning): choose a plug-in"); run (600); } },
+        { "61_studio_picker_missing", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); }, [] (Host& h) { h.picker.sits (seatReverb, "x", Place::State::missing); h.picker.at[seatReverb].name = "Old Hall"; h.picker.at[seatReverb].problem = "This plug-in is not on this computer. VocalLens does it itself."; click (h, "Open Space", true); run (900); click (h, "Runs on Old Hall (missing): choose a plug-in"); run (600); } },
+        { "62_studio_wide",       [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); }, [] (Host& h) { click (h, "Open Wide", true); run (900); } },
+        { "63_studio_wide_most",  [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.s[cWidth] = 100; s.l.wide[8] = 0.72f; s.l.wide[9] = 0.74f; }, [] (Host& h) { click (h, "Open Wide", true); run (900); } },
+        { "64_studio_wide_one",   [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.l.hearing = Hearing::oneSpeaker; }, [] (Host& h) { click (h, "Open Wide", true); run (900); } },
+        { "65_studio_wide_folded", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.s[cWidth] = -100; for (auto& w : s.l.wide) w = 0.7f; s.l.wide[8] = 0; s.l.wide[9] = 0.2f; s.l.doing[8] = -60; }, [] (Host& h) { click (h, "Open Wide", true); run (900); } },
+        { "66_studio_picker_wide", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); }, [] (Host& h) { h.picker.sits (seatWide, "o1"); click (h, "Open Wide", true); run (700); click (h, "Runs on Side Opener: choose a plug-in"); run (600); } },
         { "49_studio_louder",  [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.l.arrivesAt = s.s[cVoiceAt] + 9; }, {} },
     };
 }
@@ -390,13 +451,14 @@ static void studioByHand (const juce::File& folder)
     {
         if (isSwitch (c)) continue;
         const auto& info = kControlInfo[(size_t) c];
-        static const char* open[] { "Open Clean", "Open Smooth", "Open De-ess", "Open Ride", "Open Press", "Open Tone", "Open Warm", "Open Uncover", "Open Space" };
+        static const char* open[] { "Open Clean", "Open Smooth", "Open De-ess", "Open Ride", "Open Press", "Open Tone", "Open Warm", "Open Uncover", "Open Wide", "Open Space" };
         click (host, open[(int) info.module], true);
+        run (700);                                          // until the knobs have swung to their seats
         ui::Knob* dial = nullptr;
         for (auto* child : host.view.getChildren()) if (auto* k = dynamic_cast<ui::Knob*> (child); k != nullptr && k->isVisible() && k->which == c) dial = k;
         expect (dial != nullptr, juce::String ("no dial for ") + info.name);
         if (dial == nullptr) continue;
-        const auto at = juce::Point<float> ((float) dial->getX() + 22, (float) dial->getBounds().getCentreY() - (dial->big ? 12.0f : 0.0f));
+        const auto at = juce::Point<float> ((float) dial->getX() + 22, (float) dial->getBounds().getCentreY());
         s.log.clear();
         s.s[(size_t) c] = info.usual; run (60);
         const auto up = info.usual < info.high ? -40.0f : 40.0f;
@@ -418,12 +480,13 @@ static void studioByHand (const juce::File& folder)
     s.s = neutral(); run (100);
     ui::ToneLine* line = nullptr;
     for (auto* child : host.view.getChildren()) if (auto* l = dynamic_cast<ui::ToneLine*> (child)) line = l;
-    for (int p = 0; p < 4; ++p)
+    for (int p = 0; p < (int) ui::ToneLine::points.size(); ++p)
     {
-        const auto from = line->placeOf (p) + line->getPosition().toFloat(), to = from + (p == 0 ? juce::Point<float> (140, 0) : juce::Point<float> (0, -40));
+        click (host, p == 0 ? "Open Clean" : p == 4 ? "Open De-ess" : "Open Tone", true); run (700);
+        const auto from = line->placeOf (p) + line->getPosition().toFloat(), to = from + (p == 0 ? juce::Point<float> (140, 0) : p == 4 ? juce::Point<float> (60, 0) : juce::Point<float> (0, -40));
         mouse (host, from, false); mouse (host, from, true); mouse (host, from + (to - from) * 0.5f, true); mouse (host, to, true); mouse (host, to, false); run (80);
         const auto c = ui::ToneLine::points[(size_t) p];
-        expect (p == 0 ? s.s[(size_t) c] > 60 : s.s[(size_t) c] > 3, juce::String (kControlInfo[(size_t) c].name) + " cannot be dragged on the line: " + juce::String (s.s[(size_t) c]));
+        expect (p == 0 ? s.s[(size_t) c] > 60 : p == 4 ? s.s[(size_t) c] > 6000 : s.s[(size_t) c] > 3, juce::String (kControlInfo[(size_t) c].name) + " cannot be dragged on the line: " + juce::String (s.s[(size_t) c]));
         expect (s.open == 0, "the line leaves a move open");
     }
 
@@ -437,8 +500,42 @@ static void studioByHand (const juce::File& folder)
     click (host, "Hear the voice before");  expect (s.l.hearing == Hearing::before, "before");
     click (host, "Hear only the change");   expect (s.l.hearing == Hearing::change, "change");
     click (host, "Hear only the change");   expect (s.l.hearing == Hearing::result, "a second press goes back");
+    click (host, "Hear it on one speaker"); expect (s.l.hearing == Hearing::oneSpeaker, "one speaker");
+    click (host, "Hear it on one speaker"); expect (s.l.hearing == Hearing::result, "one speaker, back");
     click (host, "Next preset");            expect (s.l.preset == "Tidy take", "next preset");
     click (host, "Previous preset"); click (host, "Previous preset"); expect (s.l.preset == "Mine", "presets go round");
+    click (host, "Preset: Mine");
+    auto* presets = dynamic_cast<ui::PresetList*> (find (host.view, "Presets"));
+    expect (presets != nullptr, "the presets do not open");
+    if (presets != nullptr)
+    {
+        run (700);
+        save (folder, picture (host.window), "50_studio_presets");
+        const auto row = presets->getRowPosition (1, true).getCentre().toFloat() + presets->getPosition().toFloat();
+        mouse (host, row, false); mouse (host, row, true); mouse (host, row, false); run (100);
+        expect (s.l.preset == "Tidy take" && ! presets->isVisible(), "a preset cannot be picked from the list");
+        click (host, "Preset: Tidy take"); mouse (host, { 600, 500 }, true); mouse (host, { 600, 500 }, false); run (100);
+        expect (! presets->isVisible(), "a press beside the list leaves it open");
+        click (host, "Preset: Tidy take"); key (host, juce::KeyPress (juce::KeyPress::endKey)); key (host, juce::KeyPress (juce::KeyPress::returnKey));
+        auto* name = dynamic_cast<juce::TextEditor*> (find (host.view, "Name for these settings"));
+        expect (name != nullptr, "settings cannot be saved from the list");
+        if (name != nullptr) { name->setText ("My voice"); key (host, juce::KeyPress (juce::KeyPress::returnKey)); expect (s.log[s.log.size() - 1] == "save My voice" && ! name->isVisible(), "saving a preset"); }
+    }
+
+    // The big figure: drag it like the knob, press it to type.
+    s.l.preset = "Mine"; s.s = neutral(); click (host, "Open Press", true); run (700);
+    const juce::Point<float> figure ((float) host.view.getWidth() * 0.09f, (float) host.view.getHeight() * 0.22f);
+    mouse (host, figure, false); mouse (host, figure, true); mouse (host, figure.translated (0, -30), true); mouse (host, figure.translated (0, -60), true); mouse (host, figure.translated (0, -60), false); run (700);
+    expect (s.s[cPress] > 10 && s.open == 0, "the big figure does not follow a drag");
+    mouse (host, figure, false); mouse (host, figure, true); mouse (host, figure, false); run (100);
+    auto* entry = dynamic_cast<juce::TextEditor*> (find (host.view, "Type a value for Press"));
+    expect (entry != nullptr, "no value can be typed");
+    if (entry != nullptr) { entry->setText ("42 %"); save (folder, picture (host.window), "51_studio_typing"); key (host, juce::KeyPress (juce::KeyPress::returnKey)); expect (std::abs (s.s[cPress] - 42) < 0.01f && s.open == 0, "a typed value is not taken: " + juce::String (s.s[cPress])); }
+    key (host, juce::KeyPress ('9', {}, '9')); run (700);
+    expect (find (host.view, "Width") != nullptr, "the number keys do not open the tools");
+    key (host, juce::KeyPress ('0', {}, '0')); run (700);
+    expect (find (host.view, "Reverb") != nullptr, "0 does not open the tenth");
+
     click (host, "Learn again");            expect (s.l.learning >= 0, "learn");
     click (host, "Stop listening");         expect (s.l.learning < 0, "stop learning");
     const auto saysLouder = [&] (float more)
@@ -464,7 +561,8 @@ static void studioByHand (const juce::File& folder)
     click (host, "Studio");                 expect (&host.window.shown() == &host.view, "no way back");
 
     host.window.grabKeyboardFocus();
-    for (const auto* title : { "Preset: Mine", "Undo", "Open Warm", "Warm", "Warm on", "Level", "Hear the result" }) host.view.grabKeyboardFocus(), tabTo (host, title);
+    for (const auto* title : { "Preset: Mine", "Undo", "Open Warm", "Warm on", "Level", "Hear the result" }) host.view.grabKeyboardFocus(), tabTo (host, title);
+    click (host, "Open Press", true); run (700);
     if (tabTo (host, "Press"))
     {
         run (300);
@@ -474,12 +572,70 @@ static void studioByHand (const juce::File& folder)
     std::cout << "studio by hand: done" << std::endl;
 }
 
+// Any tool, any of the user's own plug-ins: by mouse, by search, by keys.
+static void pickerByHand()
+{
+    MadeUpCoach coach; coach.singing();
+    Host host (coach, true);
+    host.studio.s[cRide] = 35;                              // at 0% it says that nothing is heard yet
+    auto& p = host.picker;
+    auto& log = p.log;
+    const auto last = [&] { return log[log.size() - 1]; };
+    const auto curtain = [&] () -> ui::PickerView* { for (auto* c : host.view.getChildren()) if (auto* v = dynamic_cast<ui::PickerView*> (c); v != nullptr && v->isVisible()) return v; return nullptr; };
+    const auto press = [&] (const juce::String& title) { auto* c = curtain() != nullptr ? find (*curtain(), title) : nullptr; expect (c != nullptr, "the curtain has no " + title); if (c == nullptr) return; const auto at = host.view.getLocalPoint (c, c->getLocalBounds().getCentre()).toFloat(); mouse (host, at, false); mouse (host, at, true); mouse (host, at, false); run (300); };
+    const auto row = [&] (int n) { auto* l = dynamic_cast<juce::ListBox*> (find (*curtain(), "Your plug-ins")); const auto at = host.view.getLocalPoint (l, l->getRowPosition (n, true).getCentre()).toFloat(); mouse (host, at, false); mouse (host, at, true); mouse (host, at, false); run (300); };
+    run (300);
+    expect (find (host.view, "Runs on VocalLens: choose a plug-in") == nullptr, "Press has nobody to stand in for it, and yet it offers to choose");
+    click (host, "Open Ride", true); run (900);
+    click (host, "Runs on VocalLens: choose a plug-in"); run (600);
+    expect (curtain() != nullptr && last() == "look", "the plug-ins do not open, or nobody looks for them");
+    if (curtain() == nullptr) return;
+    row (1);                                                expect (last() == "choose 2 c1", "the first compressor is not chosen: " + last());
+    press ("Second compressor: No second one"); row (2);    expect (last() == "choose 3 c2", "the second compressor is not chosen: " + last());
+    expect (find (*curtain(), "Second compressor: Slow Opto 2") != nullptr, "the second one is not named");
+    expect (find (host.view, "Runs on Fast 76 + Slow Opto 2: choose a plug-in") != nullptr, "the tool does not say what it runs on");
+    bool mapped = false;
+    for (auto* c : curtain()->getChildren()) mapped = mapped || c->getTitle().startsWith ("Ride is mapped to Fast 76 + Slow Opto 2.");
+    expect (mapped, "nothing says what Ride is mapped to");
+    press ("Open its own window");                          expect (last() == "window 3", "its own window does not open");
+    auto* dial = [&] () -> ui::Knob* { for (auto* c : host.view.getChildren()) if (auto* k = dynamic_cast<ui::Knob*> (c); k != nullptr && k->which == cRide) return k; return nullptr; }();
+    const auto at = dial->getBounds().getCentre().toFloat();
+    mouse (host, at, false); mouse (host, at, true); mouse (host, at.translated (0, -30), true); mouse (host, at.translated (0, -60), true); mouse (host, at.translated (0, -60), false); run (700);
+    expect (host.studio.s[cRide] > 10 && curtain() != nullptr, "Ride cannot be turned while its plug-ins are being chosen");
+    press ("Close the plug-ins"); run (900);                expect (curtain() == nullptr, "it does not close");
+
+    // The same by keys. Letters search, arrows walk, Enter takes, Escape leaves
+    click (host, "Runs on Fast 76 + Slow Opto 2: choose a plug-in"); run (600);
+    for (const auto c : { 't', 'u', 'b', 'e', ' ', '6' }) key (host, juce::KeyPress ((int) (c == ' ' ? juce::KeyPress::spaceKey : c), {}, (juce::juce_wchar) c));
+    run (200); key (host, juce::KeyPress (juce::KeyPress::returnKey)); run (200);
+    expect (last() == "choose 2 c6", "typing and Enter does not choose: " + last());
+    // A second search starts afresh, and hyphens don't matter
+    for (const auto c : { 'f', 'a', 's', 't', '7', '6' }) key (host, juce::KeyPress ((int) c, {}, (juce::juce_wchar) c));
+    run (200); key (host, juce::KeyPress (juce::KeyPress::returnKey)); run (200);
+    expect (last() == "choose 2 c1", "a second search does not start afresh: " + last());
+    for (const auto c : { 'z', 'z', 'z' }) key (host, juce::KeyPress ((int) c, {}, (juce::juce_wchar) c));
+    run (400);
+    bool told = false;
+    for (auto* c : curtain()->getChildren()) told = told || c->getTitle() == "Nothing with this name";
+    expect (told, "an empty list says nothing");
+    key (host, juce::KeyPress (juce::KeyPress::escapeKey)); run (100);
+    expect (curtain() != nullptr, "Escape closes before the search is empty");
+    key (host, juce::KeyPress (juce::KeyPress::upKey)); key (host, juce::KeyPress (juce::KeyPress::homeKey)); run (100);
+    key (host, juce::KeyPress (juce::KeyPress::escapeKey)); run (900);
+    expect (curtain() == nullptr, "Escape does not close it");
+    click (host, "Open Warm", true); run (900); click (host, "Runs on VocalLens: choose a plug-in"); run (600);
+    click (host, "Open Space", true); run (900);            expect (curtain() != nullptr && find (*curtain(), "Chosen: VocalLens itself") != nullptr, "it does not go along to the next tool");
+    click (host, "Open Uncover", true); run (900);          expect (curtain() == nullptr, "it stays open over a tool that has no use for it");
+    run (8000); host.peer().dirty.clear(); run (1000);
+    std::cout << "picker by hand: done" << std::endl;
+}
+
 static void studioRests()
 {
     MadeUpCoach coach; coach.singing();
     Host host (coach, true);
     host.studio.working();
-    run (4000);
+    run (9000);                                             // the stripes carry the last three seconds
     host.peer().dirty.clear();
     run (1000);
     expect (host.peer().dirty.isEmpty(), "Studio draws although nothing changes: " + host.peer().dirty.getBounds().toString());
@@ -629,14 +785,13 @@ static void restsWhenStill()
 {
     MadeUpCoach coach; coach.singing();
     Host host (coach);
-    run (4000);
+    run (9000);                                             // the stripes carry the last three seconds
     host.peer().dirty.clear();
     run (1000);
     expect (host.peer().dirty.isEmpty(), "something is drawn although nothing changes: " + host.peer().dirty.getBounds().toString());
 
     coach.moving = true; run (500);
-    auto* shown = find (host.view, "Your voice over the beat, by pitch");
-    expect (! host.peer().dirty.isEmpty() && shown->getBounds().contains (host.peer().dirty.getBounds()), "a moving song redraws more than the picture");
+    expect (! host.peer().dirty.isEmpty(), "a moving song moves nothing");
 
     host.peer().dirty.clear(); host.peer().minimised = true; coach.asked = 0;
     run (500, false);
@@ -709,17 +864,18 @@ static void namesTheRightPart()
 // Direct2D is what the plug-in's window uses; an image can be painted with it too, without showing anything on the screen.
 static void timing()
 {
-    for (const auto size : { juce::Point<int> (1000, 640), juce::Point<int> (2000, 1280) })
+    for (const auto size : { juce::Point<int> (1120, 700), juce::Point<int> (2000, 1250) })
         for (const bool direct2D : { true, false })
         {
             MadeUpCoach coach; coach.singing(); coach.moving = true;
-            Host host (coach);
+            Host host (coach, true);
+            host.studio.working();
             host.setSize (size.x, size.y);
             run (400);
-            auto* shown = dynamic_cast<ui::Picture*> (find (host.view, "Your voice over the beat, by pitch"));
+            auto* shown = &host.view;
             juce::Image target (direct2D ? juce::NativeImageType().create (juce::Image::ARGB, shown->getWidth(), shown->getHeight(), true)
                                          : juce::SoftwareImageType().create (juce::Image::ARGB, shown->getWidth(), shown->getHeight(), true));
-            std::vector<double> whole, lights, stretched, line;
+            std::vector<double> whole, drawing;
             double cpu = 0;
             for (int i = 0; i < 90; ++i)
             {
@@ -728,19 +884,35 @@ static void timing()
                 {
                     juce::Graphics g (target);
                     shown->paintEntireComponent (g, true);
+                    drawing.push_back (juce::Time::getMillisecondCounterHiRes() - started);
                 }
                 cpu += cpuMs() - cpuBefore;
                 whole.push_back (juce::Time::getMillisecondCounterHiRes() - started);
-                lights.push_back (shown->lightMs); stretched.push_back (shown->stretchMs); line.push_back (shown->lineMs);
             }
             const auto middle = [] (std::vector<double>& v) { std::sort (v.begin(), v.end()); return v[v.size() / 2]; };
             const auto usual = middle (whole), work = cpu / (double) whole.size();
             std::cout << (direct2D ? "Direct2D" : "software") << " at " << size.x << "x" << size.y << ": " << juce::String (usual, 1) << " ms a picture (fastest " << juce::String (whole.front(), 1)
-                      << ", slowest " << juce::String (whole.back(), 1) << "), own work " << juce::String (work, 1) << "; lights " << juce::String (middle (lights), 1)
-                      << ", stretching " << juce::String (middle (stretched), 1) << ", voice " << juce::String (middle (line), 1) << std::endl;
+                      << ", slowest " << juce::String (whole.back(), 1) << "), own work " << juce::String (work, 1) << ", of the picture " << juce::String (middle (drawing), 1) << " before it is handed to the graphics card" << std::endl;
             // The limit is on this thread's own work, because the clock also counts whatever else the PC does, and on Direct2D, because the plug-in uses it.
             expect (! direct2D || work < 33.0, "a picture takes longer than a thirtieth of a second");
         }
+}
+
+// Ink on every stripe and the pale stripe on ink: 4.5:1. The line of the voice under itself: 3:1.
+static void readable()
+{
+    const auto light = [] (juce::Colour c)
+    {
+        const auto part = [] (float v) { return v <= 0.04045f ? v / 12.92f : std::pow ((v + 0.055f) / 1.055f, 2.4f); };
+        return 0.2126f * part (c.getFloatRed()) + 0.7152f * part (c.getFloatGreen()) + 0.0722f * part (c.getFloatBlue());
+    };
+    const auto contrast = [&] (juce::Colour a, juce::Colour b) { const auto x = light (a), y = light (b); return (juce::jmax (x, y) + 0.05f) / (juce::jmin (x, y) + 0.05f); };
+    for (int w = 0; w < ui::kWorlds; ++w)
+    {
+        const auto& k = ui::skinOf (w);
+        for (const auto& stripe : k.stripe) expect (contrast (k.ink, stripe) >= 4.5f, "world " + juce::String (w) + ": ink on a stripe has " + juce::String (contrast (k.ink, stripe), 2));
+        expect (contrast (k.change, k.paper()) >= 3, "world " + juce::String (w) + ": the line has " + juce::String (contrast (k.change, k.paper()), 2));
+    }
 }
 
 //==============================================================================
@@ -752,13 +924,6 @@ int main (int argc, char* argv[])
     folder.createDirectory();
     const juce::String only (argc > 2 ? argv[2] : "");
 
-    const auto save = [&] (const juce::Image& image, const juce::String& name)
-    {
-        const auto file = folder.getChildFile (name + ".png");
-        file.deleteFile();
-        juce::FileOutputStream out (file);
-        expect (juce::PNGImageFormat().writeImageToStream (image, out), "cannot write " + file.getFullPathName());
-    };
 
     for (const auto& state : allStates())
     {
@@ -770,16 +935,13 @@ int main (int argc, char* argv[])
         if (wanted.step != Step::live) { coach.c = {}; run (500); coach.c = wanted; }
         run (state.settle);
         if (state.then) { state.then (host); run (500); }
-        for (const auto size : { juce::Point<int> (1000, 640), juce::Point<int> (760, 500), juce::Point<int> (1600, 1000), juce::Point<int> (2000, 1280), juce::Point<int> (1400, 500), juce::Point<int> (760, 1280) })
+        for (const auto size : { juce::Point<int> (1040, 650), juce::Point<int> (1120, 700), juce::Point<int> (1600, 1000), juce::Point<int> (2000, 1250), juce::Point<int> (1500, 650), juce::Point<int> (1040, 1000) })
         {
             host.setSize (size.x, size.y);
             run (60);
             const auto at = "_" + juce::String (size.x) + "x" + juce::String (size.y);
             checkLayout (host, state.name + at);
-            if (size != juce::Point<int> (1400, 500) && size != juce::Point<int> (760, 1280))
-                save (picture (host.window), state.name + at);
-            if (state.name == "05_live" && size.x == 1000)
-                save (picture (host.window, 2.0f), state.name + at + "_at_2x");
+            save (folder, picture (host.window), state.name + at);
         }
     }
 
@@ -791,18 +953,20 @@ int main (int argc, char* argv[])
         state.set (coach, host.studio);
         run (700);
         if (state.then) { state.then (host); run (300); }
-        for (const auto size : { juce::Point<int> (1000, 640), juce::Point<int> (900, 560), juce::Point<int> (1600, 1000), juce::Point<int> (2000, 1280), juce::Point<int> (1400, 560), juce::Point<int> (900, 1280) })
+        for (const auto size : { juce::Point<int> (1040, 650), juce::Point<int> (1120, 700), juce::Point<int> (1600, 1000), juce::Point<int> (2000, 1250), juce::Point<int> (1500, 650), juce::Point<int> (1040, 1000) })
         {
             host.setSize (size.x, size.y);
             run (60);
             const auto at = "_" + juce::String (size.x) + "x" + juce::String (size.y);
             checkLayout (host, state.name + at);
-            if (size.x != 1400) save (picture (host.window), state.name + at);
+            save (folder, picture (host.window), state.name + at);
         }
     }
 
+    readable();
     const auto part = [&only] (const char* n, const std::function<void()>& body) { if (only.isEmpty() || juce::String (n).contains (only)) body(); };
     part ("studio by hand", [&] { studioByHand (folder); });
+    part ("picker by hand", [] { pickerByHand(); });
     part ("studio rests",   [] { studioRests(); });
     part ("mouse only",     [] { mouseOnly(); });
     part ("keys only",      [&] { keysOnly (folder); });

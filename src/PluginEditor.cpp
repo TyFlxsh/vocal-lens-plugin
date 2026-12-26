@@ -8,13 +8,15 @@
  #include <windows.h>
 #endif
 
-VocalLensEditor::VocalLensEditor (VocalLensProcessor& p) : AudioProcessorEditor (p), owner (p), view (p, p.studio())
+VocalLensEditor::VocalLensEditor (VocalLensProcessor& p) : AudioProcessorEditor (p), owner (p), view (p, p.studio(), p.picker())
 {
     addAndMakeVisible (view);
     setResizable (true, true);
-    setResizeLimits (900, 560, 2000, 1280);
+    setResizeLimits (1040, 650, 2000, 1250);
+    getConstrainer()->setFixedAspectRatio (1.6);                // the page is one picture, 1280 by 800
     ready = true;                                               // the sizes set up to here are not the user's
-    setSize (juce::jmax (900, owner.windowWidth.load()), juce::jmax (560, owner.windowHeight.load()));
+    const auto wide = juce::jlimit (1040, 2000, owner.windowWidth.load());
+    setSize (wide, juce::roundToInt ((float) wide / 1.6f));
     startTimerHz (4);
 }
 

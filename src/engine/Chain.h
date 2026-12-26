@@ -44,8 +44,32 @@ public:
     float matchGain() const noexcept;                           // makes the untouched voice as loud as the result
     static double tailSeconds (const Settings&);
 
+    struct Sides                                                // middle and sides over the last 0.3 s of sound
+    {
+        double middle = 0, side = 0;
+        void add (const float* const* x, int n, double share) noexcept
+        {
+            float m = 0, s = 0;
+            for (int i = 0; i < n; ++i) { const auto a = x[0][i] + x[1][i], b = x[0][i] - x[1][i]; m += a * a; s += b * b; }
+            if (! (m + s > 4e-7f * (float) n) || ! std::isfinite (m + s)) return;             // silence has no width: the last one stands
+            middle += share * (m / n - middle); side += share * (s / n - side);
+        }
+        float width() const noexcept                            { return middle + side > 0 ? (float) std::sqrt (side / (middle + side)) : 0.0f; }
+    };
+
+    // Audio thread, before process(): what plug-ins that stand in for some of this leave to do
+    struct Help
+    {
+        std::array<float, kShapeBands> fill {};                 // dB the moving filter adds, because their curve misses them
+        bool  fills = false, rides = false;                     // rides: compressors do Ride, and only following the beat and rideMisses of the rest is left
+        float rideMisses = 0;
+        float widthBefore = -1;                                 // of the voice in front of the plug-in that opens it, if there is one
+    } help;
+    float extraDb = 0;                                          // how much louder they made the voice
+
     // For the window
-    std::array<std::atomic<float>, kModules> doing {};
+    std::array<std::atomic<float>, kModules> doing {}, wide {};
+    std::atomic<bool>  oneChannel { false };
     std::array<std::atomic<float>, kShapeBands> shapeNow {};
     std::atomic<float> matchDb { 0 };
     std::atomic<bool>  matchKnown { false };
@@ -66,6 +90,7 @@ private:
     void shapeTargets() noexcept;
     void solveBank() ;
     float warmShape (double u, size_t c) noexcept;
+    void widen (float* const* x, int channels, int n) noexcept;
     void space (float* const* x, int channels, int n) noexcept;
 
     double rate = 0;
@@ -108,6 +133,10 @@ private:
     // Tone and Warm
     std::array<Svf, 3> tone; std::array<bool, 3> toneRuns {};
     std::array<double, 2> warmLast {};
+    // Wide
+    std::array<Line, 3> haze; std::array<int, 3> hazeLength {};
+    Svf hazeCut, sideCut; float sideCutMix = 0, sideCutHz = 150; bool hazeRuns = false; int hazeAge = 0;
+    std::array<Sides, kModules> sides;
     // Space
     std::array<int, 4> smearLength {}; std::array<Line, 4> smear; std::array<Line, 8> tail; Line ahead; std::array<Line, 2> echo;
     std::array<float, 8> damp {}; std::array<int, 8> tailLength {};

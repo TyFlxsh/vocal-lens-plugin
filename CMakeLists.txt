@@ -34,11 +34,20 @@ if(VL_WITH_WINDOW AND VL_WINDOW)
 endif()
 target_include_directories(VocalLens PUBLIC src)
 target_compile_definitions(VocalLens PUBLIC
-    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_USE_MP3AUDIOFORMAT=1
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_PLUGINHOST_VST3=1
     JUCE_DISPLAY_SPLASH_SCREEN=0 JUCE_REPORT_APP_USAGE=0)
 target_link_libraries(VocalLens
     PRIVATE juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
+# Opens other plug-ins to see what they are, in a process of its own. Lies inside the plug-in's folder.
+juce_add_console_app(VocalLensScan PRODUCT_NAME VocalLensScan)
+target_sources(VocalLensScan PRIVATE tools/Scan.cpp)
+target_compile_definitions(VocalLensScan PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(VocalLensScan PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
+add_dependencies(VocalLens_VST3 VocalLensScan)
+add_custom_command(TARGET VocalLens_VST3 POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "$<TARGET_FILE:VocalLensScan>" "$<TARGET_FILE_DIR:VocalLens_VST3>/../Resources/VocalLensScan.exe")
 
 # Console programs: EngineTests checks the sound, Snapshots draws the window to pictures.
 enable_testing()
@@ -55,6 +64,11 @@ target_include_directories(ChainTests PRIVATE src)
 target_compile_definitions(ChainTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
 target_link_libraries(ChainTests PRIVATE juce::juce_dsp juce::juce_recommended_config_flags)
 add_test(NAME chain COMMAND ChainTests)
+# By hand: learns plug-ins that are installed on this computer.
+juce_add_console_app(RealPlugins PRODUCT_NAME RealPlugins)
+target_sources(RealPlugins PRIVATE tests/RealPlugins.cpp)
+target_compile_definitions(RealPlugins PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1)
+target_link_libraries(RealPlugins PRIVATE VocalLens juce::juce_audio_utils juce::juce_dsp)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/Snapshots.cpp")
     juce_add_console_app(Snapshots PRODUCT_NAME Snapshots)
     target_sources(Snapshots PRIVATE tests/Snapshots.cpp src/engine/Chain.cpp ${VL_WINDOW})

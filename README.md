@@ -2,9 +2,9 @@
 
 A complete voice chain: clean-up, smoothing, de-ess, level riding, compression, tone, warmth, room in the beat, reverb and echo. Nothing changes until you move something. It gives you tools and a fair way to hear them; it never says what is right.
 
-**State:** version 0.3.0, tested by machine and tried once in FL Studio (2026-12-26): two copies found each other, no clicks, settings came back after reopening. An export and the Check page have not been tried there with this version. Save your project first.
+**State:** version 0.3.0, tested by machine and tried once in FL Studio (2026-12-26): two copies found each other, no clicks, settings came back after reopening. An export and the Check page have not been tried there with this version, and neither have the new window and your own plug-ins behind the tools (both made on 2026-12-26). Save your project first.
 
-**What one listener heard, blind** (0.2.0, ten songs, "Up front" with Smooth, Ride and Uncover doubled, everything equally loud): the chain beat the untouched voice 8 times in 10. Against the same chain *without* Smooth, Ride and Uncover it won 7 of 20 and lost 10. So the chain helps, and **there is no proof that the three modules that listen to voice and beat add anything**. Judge them by ear, with their power buttons.
+**What one listener heard, blind** (0.2.0, ten songs, "Up front" with Smooth, Ride and Uncover doubled, everything equally loud): the chain beat the untouched voice 8 times in 10. Against the same chain *without* Smooth, Ride and Uncover it won 7 of 20 and lost 10. So the chain helps, and **there is no proof that the three modules that listen to voice and beat add anything**. Judge them by ear: switch them on and off.
 
 ## Install
 
@@ -32,6 +32,8 @@ The beat must have no voice in it. VocalLens must be the last effect on its trac
 2. Load a preset to start from, or move one control. **Everything is at rest until you do.**
 3. Judge it fairly: **Before** plays your untouched voice exactly as loud as the result, so louder cannot fool you. **Change only** plays just what was added or removed.
 
+**Reading the window.** The big word is the module you are working on. Your voice stretches its letters, and the stripes behind it are the moments you just sang. Press another name to open that module; its colour fills the window. If Windows animations are switched off, the ambient movement stops and everything else works the same.
+
 | Module | What it does |
 |---|---|
 | Clean | Low cut, and turns down spill between the lines |
@@ -42,17 +44,45 @@ The beat must have no voice in it. VocalLens must be the last effect on its trac
 | Tone | Body, Presence, Air. Drag the points in the picture |
 | Warm | Harmonics, like driven tubes or tape |
 | Uncover | Moves the voice's energy to where the beat covers it, at the same loudness |
+| Wide | Opens the voice to both sides, or folds doubles into one point. *Centre below* keeps the low part in the middle |
 | Space | Reverb and echo that step aside while you sing |
+
+**How wide the voice is** shows under every tool's name: the bar grows to both sides, its hollow ends are what one speaker does not play. **One speaker**, beside *Before* and *Change only*, lets you hear that. It never gets into an export. With VocalLens's own Wide, one speaker plays exactly what it played before; with somebody else's that depends on the plug-in. There is no right width, and nobody has judged by ear yet how Wide sounds.
+
+### Your own plug-ins behind the tools
+
+Under the big figure stands **Runs on VocalLens**. Press it, and the floor rises with every plug-in on your computer that can do this job. Choose one, or two in a row for Ride, and the tool is **mapped** to it: your dials keep their meaning, and VocalLens moves the plug-in's own controls. Swap Pro-Q 4 for a Pultec and the same setting stays the same change; the colour is the new plug-in's.
+
+| Tool | Runs on |
+|---|---|
+| Clean and Tone | one EQ or channel strip, for both |
+| De-ess | a de-esser |
+| Ride | one compressor, or two in a row |
+| Warm | a saturator or tape machine |
+| Wide | a widener or doubler. One without a width control plays as it stands, and Width says how much of it is heard. Folding (left of the middle) stays VocalLens's own |
+| Space | a reverb. The echo stays VocalLens's own |
+
+Smooth, Press and Uncover stay VocalLens's own.
+
+- **The first time** it looks through your plug-ins, about two and a half minutes for 287 files here. It remembers them.
+- **Each new plug-in is learned once**, from a second to a minute, by measuring it. Until then you hear VocalLens itself. What was learned is saved in the project.
+- **Opening it holds the window up for a moment**, a few seconds for some plug-ins.
+- **Open its own window** and the plug-in leads: turn anything, or load one of its presets, and what you hear is what stays. Close it, and VocalLens's dial goes to where the plug-in now stands. Loudness is matched throughout, slowly while the window is open.
+- **What a plug-in cannot reach, VocalLens adds**, and says so. A Pultec has no presence control, so Presence stays with VocalLens.
+- **Delay:** some plug-ins need time. VocalLens tells FL Studio, and everything it compares waits as long.
+- **On a computer without the plug-in** VocalLens does the work itself, says what is missing and keeps its settings in the project.
+- **Risk:** the chosen plug-in runs inside VocalLens. If it crashes, FL Studio goes with it. Save first; **Make bridged** in the plug-in wrapper's menu should keep both apart from FL Studio (not tried).
+- **Cannot be chosen:** FL Studio's own effects, and plug-ins that only exist as VST2.
 
 **The copy on the beat** can do something too: turn up its Uncover, and the beat steps back where the voice needs room. It needs no cable either. Up to 24 copies in one project find each other; a connected side-chain always comes first.
 
-A and B hold two settings each with its own undo. Your own presets are plain files in `Documents\VocalLens\Presets`.
+A and B hold two settings each with its own undo. Your own presets are plain files in `Documents\VocalLens\Presets`. **They carry the whole chain:** your plug-ins, their settings and what was learned about them come back with the preset, without learning again. One Undo brings the previous chain back. The built-in presets leave your plug-ins alone. A and B share the same plug-ins.
 
 **The presets were set by machine measurements, not by ear.** Take them as places to start.
 
 ## The Check page
 
-1. **Play your song.** The line is your voice, the lights are the beat. Where the line turns soft, the beat is louder.
+1. **Play your song.** The coloured line is your voice, the dots are the beat. In the filled parts the beat is louder.
 2. **Start the ear check.** Play the fullest part and a quieter one until it has heard enough, then stop your song.
 3. **Set the voice four times**, each time from far off. Then compare twice without knowing which is which.
 4. **Use this level** or **Keep my mix**. If you change compression later, check again.
@@ -68,7 +98,7 @@ A and B hold two settings each with its own undo. Your own presets are plain fil
 | Press Learn, load "Up front", switch between Before and the result | stay equally loud, without a click |
 | Move every control while the song plays | never click or crackle |
 | Save, close and reopen a project with a changed Studio | bring everything back |
-| A second copy on the beat, **On the beat**, nothing connected | show the beat's lights in the copy on your voice within a second. Set up in under a minute |
+| A second copy on the beat, **On the beat**, nothing connected | show the beat's dots in the copy on your voice within a second. Set up in under a minute |
 | Play with the beat connected | show both, and a level that fits what you hear |
 | Turn the beat's fader down 6 dB | raise the number by about 6 dB |
 | Do a whole ear check | play its own part while your song stands still, with no clicks |
@@ -78,6 +108,8 @@ A and B hold two settings each with its own undo. Your own presets are plain fil
 | "Smart disable" on for VocalLens | still play the check. If not, switch it off for VocalLens and note it |
 | Record a line far too loud, play it, then play a clean one | warn about clipping, and drop the warning after about 30 seconds of the clean one |
 | Use a level, save, close, reopen the project | keep the level |
+| **Runs on** under Tone: choose an EQ, turn the dials, then swap it for another EQ | keep the same change, with another colour and no click |
+| Ride on two compressors, save, close and reopen | bring both back at once, without learning again |
 | Export the song | sound the same as in FL Studio, with the level in use |
 
 ## Build
@@ -90,8 +122,12 @@ A and B hold two settings each with its own undo. Your own presets are plain fil
 | `src/engine/Chain.*` | the voice chain itself |
 | `src/engine/Board.*` | controls, presets, A/B, undo |
 | `src/engine/Wire.h` | how the copies in one project hear each other |
+| `src/Picker.h`, `src/engine/Cast.*` | the user's own plug-ins behind the tools: loading, playing, swapping, saving |
+| `src/engine/Bench.*` | measures such a plug-in and maps VocalLens's controls to its own |
+| `src/engine/PlugInList.*`, `tools/Scan.cpp` | finds the plug-ins, each file opened in a program of its own |
 | `src/engine`, `src/PluginProcessor.*` | sound and measuring |
-| `src/ui`, `src/PluginEditor.*` | the window |
+| `src/ui`, `src/PluginEditor.*` | the window: `Stage` paints both pages, `Glyphs` is the typeface, `Say` holds the sentences |
 | `tests/ChainTests.cpp` | what each module does to sound, by measuring it |
 | `tests/EngineTests.cpp` | sound, against the same numbers as Core (`golden_ear_check.json`, `golden_faults.json`) |
+| `tests/RealPlugins.cpp` | by hand: the same settings through plug-ins that are installed here |
 | `tests/Snapshots.cpp` | every state of the window at six sizes, by mouse and by keys |

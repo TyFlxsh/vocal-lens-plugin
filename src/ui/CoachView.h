@@ -3,23 +3,20 @@
 
 #include "../Coach.h"
 #include "Drawings.h"
-#include "Picture.h"
+#include "Page.h"
 #include "Say.h"
 
 namespace vl
 {
-class CoachView : public juce::Component,
-                  public juce::FileDragAndDropTarget,
-                  private juce::Timer
+class CoachView : public ui::Page,
+                  public juce::FileDragAndDropTarget
 {
 public:
     explicit CoachView (vl::Coach&);
     ~CoachView() override;
 
-    float headerRoom = 170;                                 // design pixels at the top left that belong to the name and the tabs
-    void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
-    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
     bool keyPressed (const juce::KeyPress&) override;
 
     bool isInterestedInFileDrag (const juce::StringArray&) override;
@@ -30,8 +27,12 @@ public:
 private:
     struct Notice { ui::Words words; bool isProblem = false; };
 
-    void timerCallback() override;
-    void update();
+    bool frame (float seconds) override;
+    void paintPage (juce::Graphics&) override;
+    void layOut() override;
+    void paintLive (juce::Graphics&);
+    void paintReference (juce::Graphics&);
+    bool stage (float seconds);                             // which word stands there, in which colours, and how high
     void watch (float seconds);                             // what is still missing: song, voice or beat
     bool words();
     bool controls();
@@ -52,10 +53,11 @@ private:
     bool overShown = false, toneView = false, dropping = false, cardSkipped = false;
     size_t noticeAt = 0;
     juce::String dismissed;
-    double lastTime = 0;
-    float u = 1;
+    float tall = ui::kTall, rise = 1;                       // how high the graph may stand under the words, and the word coming up
+    Curve pose {}, mine {}, theirs {};                      // the ground, and both songs beside each other as heights
+    std::array<float, ui::kZones.size()> clear {};          // 1: the voice is over the beat there
+    juce::Point<float> pressed { 640, 700 };                // where the next colours start
 
-    ui::Picture picture;
     ui::Text headline, detail;
     std::array<ui::Text, 3> help;                           // the steps of beatHelp()
     ui::Text stepName, noticeTitle, noticeLook, gainName, gainValue, quieter, louder, note, cardTitle, cardIdea, cardTask;
@@ -63,9 +65,8 @@ private:
     ui::Button nextNotice, dismissNotice;
     ui::Button start, goOn, play, keep, back, sideA, sideB, preferA, same, preferB, useIt, keepMix, done, takeOff, again, gainReset, skipCard;
     ui::Fader ear { true }, gain { false };
-    ui::Progress progress;
     ui::SettingsLine settings;
-    juce::Rectangle<int> warnSign;
+    juce::Point<float> warnSign;
     std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CoachView)

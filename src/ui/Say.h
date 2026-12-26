@@ -2,7 +2,7 @@
 // Every sentence the window says about what was heard and chosen. Measured and chosen things only: never "should", "better" or a grade.
 
 #include "../Coach.h"
-#include "Picture.h"
+#include "Stage.h"
 
 namespace vl::ui
 {

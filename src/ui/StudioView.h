@@ -1,23 +1,23 @@
 #pragma once
-// The Studio page: the picture with the tone line on it, one card per module, and under them what else the chosen module can do.
+// The Studio page. The chosen tool's name is sung: the voice stretches its letters, its knobs swing in, and its colours run over the page.
+// Under the floor all ten names stand in one line; the one that is pressed grows into the big one.
 
-#include "../Coach.h"
 #include "../Studio.h"
-#include "Picture.h"
+#include "Page.h"
+#include "PickerView.h"
 #include "Say.h"
 
 namespace vl
 {
 namespace ui
 {
-// A dial. Drag up and down, wheel, arrows, double-click for the resting place.
+// A knob is a letter O whose hole sits off centre: the heavy side points at the value. Drag up and down, wheel, arrows, Enter to type, double-click for the resting place.
 class Knob : public juce::Slider, public Scaled
 {
 public:
     Knob (Control, bool big);
-    Knob (const juce::String& name, float low, float high, float usual);        // for the level, which is no part of the chain
+    Knob (const juce::String& name, float low, float high, float usual);        // for the level, which is a line and no part of the chain
     ~Knob() override;
-    void place (juce::Rectangle<int> visible)   { setBounds (visible.expanded (kRing)); }
     bool fits() const override;
     bool keyPressed (const juce::KeyPress&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -25,10 +25,15 @@ public:
     void focusLost (FocusChangeType) override;
     void paint (juce::Graphics&) override;
     juce::String shown()                        { return getTextFromValue (getValue()); }
+    float share()                               { return (float) valueToProportionOfLength (getValue()); }
 
     const Control which;                                    // kControls: the level
     const bool big;
     float rest;
+    const Orb* orb = nullptr;                               // its seat
+    float doing = 0;                                        // how hard the tool works, drawn inside the main knob
+    bool hot = false;                                       // the level is about to clip
+    std::function<void()> type;
 
 private:
     void begin (float low, float high, float middle);
@@ -37,44 +42,26 @@ private:
     Ring ring;
 };
 
-// Name, dial and a meter that shows the module at work. Pressing it anywhere else than on the dial opens it.
-class ModuleCard : public juce::Button, public Scaled
+// A name in the line, or the switch under it. The page draws the name itself, because it flies.
+class Name : public juce::Button, public Scaled
 {
 public:
-    ModuleCard (const juce::String& name, int module);
-    void setDoing (float shown);                            // -1 to 1 of the meter's half
+    Name (const juce::String& title, bool isSwitch);
     bool keyPressed (const juce::KeyPress&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void focusGained (FocusChangeType) override;
     void paintButton (juce::Graphics&, bool over, bool down) override;
-    bool fits() const override;
-    const int module;
-    bool off = false, idle = true, hot = false;             // idle: at rest. hot: the level is about to clip
-
-private:
-    float shown = 0;
-    Ring ring;
-};
-
-class Power : public juce::Button, public Scaled            // a module's switch
-{
-public:
-    explicit Power (Module);
-    bool keyPressed (const juce::KeyPress&) override;
-    void mouseDown (const juce::MouseEvent&) override;
-    void focusGained (FocusChangeType) override;
-    void paintButton (juce::Graphics&, bool over, bool down) override;
-    const Module module;
+    const bool isSwitch;
 private:
     Ring ring;
 };
 
-// What the tone controls and the moving filter do, drawn over the picture. The four points can be dragged; the dials do the same by key.
+// The points of the graph: low cut, the three tone controls, and where the S sounds begin. The knobs do the same by key.
 class ToneLine : public juce::Component, public Scaled
 {
 public:
     ToneLine();
-    bool set (const Settings&, const StudioLive&);          // true if something moved
+    bool set (const Settings&, int module);                 // true if something moved
     void paint (juce::Graphics&) override;
     bool hitTest (int x, int y) override                    { return held >= 0 || pointAt ({ (float) x, (float) y }) >= 0; }
     void mouseMove (const juce::MouseEvent&) override;
@@ -83,66 +70,91 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
-    juce::Point<float> placeOf (int point) const;
+    juce::Point<float> placeOf (int point) const;           // in this component
+    Control lit() const                                     { const auto p = held >= 0 ? held : over; return p >= 0 ? points[(size_t) p] : kControls; }
 
-    static constexpr std::array<Control, 4> points { cLowCut, cBody, cPresence, cAir };
+    static constexpr std::array<Control, 5> points { cLowCut, cBody, cPresence, cAir, cEssHz };
+    static float yOf (float db)                             { return juce::jmin (kBase - 14, 372 - 9 * db); }          // on the page
+    Place place;
     std::function<void (Control)> begin, end;
     std::function<void (Control, float)> move;
-    float bottom = 0;                                       // where the picture's floor is
 
 private:
     int pointAt (juce::Point<float>) const;
-    float xOf (float hz) const;
-    float yOf (float db) const;
+    bool shows (int point) const                            { return now[cRole] < 0.5f && (int) kControlInfo[(size_t) points[(size_t) point]].module == module; }
     Settings now = neutral();
-    std::array<float, kShapeBands> shape {};
-    int over = -1, held = -1;
+    int over = -1, held = -1, module = 0;
 };
-
 }
 
-class StudioView : public juce::Component, private juce::Timer
+class StudioView : public ui::Page
 {
 public:
-    StudioView (Coach&, Studio&);
+    StudioView (Coach&, Studio&, Picker&);
     ~StudioView() override;
-    void paint (juce::Graphics&) override;
-    void resized() override;
     void loadPreset (int index);
+    void mouseDown (const juce::MouseEvent&) override;
+    bool keyPressed (const juce::KeyPress&) override;
     std::function<void()> toCheck;
-    float headerRoom = 170;
 
 private:
-    void timerCallback() override;
-    void update();
+    struct Flight { float q = 0, v = 0, wait = 0; };        // a letter between the line and the stage
+
+    bool frame (float seconds) override;
+    void paintPage (juce::Graphics&) override;
+    void layOut() override;
     void moved (ui::Knob&);
     void open (Control);                                    // one undo step at a time
     void close();
     void choose (int module);
-    void choosePreset();
+    void seat();                                            // gives the chosen tool's knobs their places
+    void listPresets (bool);
     void nameSettings (bool start);
+    void typeValue (bool start);
+    void takeValue();
+    void flip (int module);
+    void set (Control, float);                              // in one step
+    int  tool() const                                       { return onBeat ? (int) Module::room : chosen; }
+    std::vector<Control> controls() const;                  // of the chosen tool, the main one first
+    ui::Knob* dialFor (Control) const;
+    juce::Path wordPath (int module) const;
     juce::String words (const Live&, const StudioLive&) const;
+    juce::String work() const;                              // what the tool does at this moment, in numbers
+    void paintGraph (juce::Graphics&);
+    void paintWords (juce::Graphics&);
+    void paintFigure (juce::Graphics&);
 
     Coach& coach;
     Studio& studio;
-    StudioLive now;
-    float u = 1;
-    int chosen = (int) Module::space;                       // kModules: the level
-    Control moving = kControls;                             // whose move is open
+    StudioLive live;
+    Settings s = neutral();
+    int chosen = (int) Module::press;
+    bool onBeat = false, voiceHeard = false;
+    Control moving = kControls, focus = cPress;             // moving: whose move is open. focus: whose value stands in the big figure
     juce::uint32 closeAt = 0;                               // wheel and keys have no end of their own. 0: the mouse holds it
-    double lastTime = 0;
-    std::array<float, kModules + 1> smoothed {};
     int presetAt = 0;
     std::vector<PresetInfo> list;
 
-    ui::Picture picture;
+    std::array<std::vector<Flight>, kModules> flights;
+    std::array<ui::Line, kModules> small, large;
+    std::array<float, kModules> acts {}, glow {}, onness {};         // how hard each tool works, 0 to 1, quick and slow. onness: 1 on, 0 off, and between
+    std::array<float, kModules> wides {};                   // how wide the voice is after each tool, as it is drawn
+    std::array<float, kBands> under {}, changed {};
+    float essBody = 0, tail = 0, pressing = 0, lift = 0, lean = 0, figureIn = 1, unfold = 0, lineIn = 0;
+    float workWait = 0;
+    juce::String workText;
+
     ui::ToneLine line;
-    ui::Button preset, before, after, undo, redo, sideA, sideB, copy, learn, warning, hearResult, hearBefore, hearChange, sitsVoice, sitsBeat;
+    ui::Button preset, before, after, undo, redo, sideA, sideB, copy, learn, warning, hearResult, hearBefore, hearChange, hearOne, sitsVoice, sitsBeat, power;
     ui::Text says;
-    std::vector<std::unique_ptr<ui::ModuleCard>> cards;
-    std::vector<std::unique_ptr<ui::Power>> powers;
-    std::vector<std::unique_ptr<ui::Knob>> dials;           // the first kModules + 1 sit on the cards
-    juce::TextEditor name;
+    std::vector<std::unique_ptr<ui::Name>> names, switches;
+    std::vector<std::unique_ptr<ui::Knob>> dials;           // the last one is the level
+    struct Readout;
+    std::unique_ptr<Readout> readout;                       // the big figure can be dragged, too
+    ui::PickerView guests;                                  // the plug-ins behind the tools
+    ui::Button runs;                                        // says who does the work, and opens them
+    ui::PresetList presets;
+    juce::TextEditor name, entry;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StudioView)
 };

@@ -3,6 +3,7 @@
 
 #include "Coach.h"
 #include "engine/Board.h"
+#include "engine/Cast.h"
 #include "engine/EarCheck.h"
 #include "engine/Faults.h"
 #include "engine/Lend.h"
@@ -68,8 +69,9 @@ public:
     void clearReference() override;
 
     vl::Studio& studio()                                        { return board; }
+    vl::Cast&   picker()                                        { return cast; }
     void windowClosed();                                        // the check pauses, because nobody could stop it any more
-    std::atomic<int> windowWidth { 1000 }, windowHeight { 640 };
+    std::atomic<int> windowWidth { 1120 }, windowHeight { 700 };
     juce::Random random;                                        // the tests give it a seed
     int waiting() const                                         { return fifo.getNumReady() + faults.judging(); }      // what the background threads still have to do: the tests run faster than a DAW and wait for them
 
@@ -88,7 +90,7 @@ private:
     vl::Settings settings = vl::neutral();
     double bpm = 0;
     bool wasBypassed = false;
-    juce::SmoothedValue<float> asBefore, asChange;              // how much of each is heard instead of the result
+    juce::SmoothedValue<float> asBefore, asChange, asOne;              // how much of each is heard instead of the result
     juce::SmoothedValue<float> voiceGain, gate, loopVoice, loopBeat;   // gate: the voice as it comes in, 0 while the check plays
     const vl::Sound* playing = nullptr;
     int  position = 0, silentFor = 0;
@@ -123,6 +125,7 @@ private:
 
     mutable juce::CriticalSection lock;
     juce::AudioParameterFloat* level;
+    vl::Cast  cast { *this };                                   // before the board: it hands out what the plug-ins do
     vl::Board board { *this, chain };                           // after `level` in time as well: a host lists parameters in the order they were added
     vl::LiveMeter meter;
     vl::FaultWatch faults;

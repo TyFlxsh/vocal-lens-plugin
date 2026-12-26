@@ -54,7 +54,7 @@ juce::String signedDecibels (float db)
 Words sayLive (const Live& now, Missing missing, float shownOver, const std::array<bool, kZones.size()>& covered)
 {
     if (missing == Missing::song)
-        return { "Play your song.", "You will see your voice as a line over the lights of the beat." };
+        return { "Play your song.", "You will see your voice as the coloured line, and the beat as dots." };
     if (missing == Missing::everything)
         return { "Your song plays, but no sound arrives here.", "VocalLens hears only what is sent to its mixer track. " + sendVoiceHere() };
     if (missing == Missing::voice)
@@ -72,8 +72,8 @@ Words sayLive (const Live& now, Missing missing, float shownOver, const std::arr
             names.add ("the " + juce::String (kZones[z].name).toLowerCase());
 
     return { "While you sing, your voice is " + overBeat (shownOver) + ".",
-             kNoBass + (names.isEmpty() ? juce::String ("The line is sharp all along: nowhere does the beat cover it.")
-                                        : "Where the line turns soft, the beat is louder: in " + listed (names) + ".") };
+             kNoBass + (names.isEmpty() ? juce::String ("Nowhere does the beat cover it.")
+                                        : "In the filled parts the beat is louder: " + listed (names) + ".") };
 }
 
 Words sayTone (const Live& now, const Reference& ref, float shownOver)

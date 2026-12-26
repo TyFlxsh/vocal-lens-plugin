@@ -18,12 +18,12 @@ namespace
 
 CoachView::CoachView (Coach& c)
     : coach (c),
-      headline (26, true, colour::ink), detail (15, false, colour::ink2), help { { { 14, false, colour::ink }, { 14, false, colour::ink }, { 14, false, colour::ink } } },
-      stepName (14, false, colour::ink2, Justification::centredRight),
-      noticeTitle (14, true, colour::ink), noticeLook (14, false, colour::ink2),
-      gainName (14, false, colour::ink2, Justification::centredRight), gainValue (14, true, colour::ink, Justification::centredRight),
-      quieter (14, false, colour::ink2), louder (14, false, colour::ink2, Justification::topRight),
-      note (13, false, colour::ink3, Justification::centredRight), cardTitle (14, true, colour::ink), cardIdea (14, false, colour::ink2), cardTask (14, false, colour::ink),
+      headline (34, 700), detail (17, 400), help { { { 16, 400 }, { 16, 400 }, { 16, 400 } } },
+      stepName (15, 400, Justification::centredRight),
+      noticeTitle (17, 700), noticeLook (15, 400),
+      gainName (15, 400, Justification::centredRight), gainValue (15, 700, Justification::centredRight),
+      quieter (16, 400), louder (16, 400, Justification::topRight),
+      note (13, 400, Justification::centredRight), cardTitle (18, 700), cardIdea (15, 400), cardTask (15, 400),
       addReference ("Add a reference", Button::Kind::quiet), viewLive ("Voice and beat", Button::Kind::quiet),
       viewTone ("Reference", Button::Kind::quiet), removeReference ("Remove", Button::Kind::quiet), leave ("Leave the check", Button::Kind::quiet),
       nextNotice ("Next", Button::Kind::quiet), dismissNotice ("Dismiss", Button::Kind::quiet),
@@ -35,18 +35,19 @@ CoachView::CoachView (Coach& c)
       done ("Done", Button::Kind::main), takeOff ("Undo", Button::Kind::plain), again ("Check again", Button::Kind::quiet),
       gainReset ("Reset", Button::Kind::quiet), skipCard ("Skip", Button::Kind::quiet)
 {
-    setOpaque (true);
     setWantsKeyboardFocus (true);
     setTitle ("VocalLens");
 
-    addAndMakeVisible (picture);
     addAndMakeVisible (headline);
     addAndMakeVisible (detail);
     for (auto* child : std::initializer_list<juce::Component*> { &help[0], &help[1], &help[2], &stepName, &noticeTitle, &noticeLook, &gainName, &gainValue, &quieter, &louder, &note, &cardTitle, &cardIdea, &cardTask, &skipCard,
              &addReference, &viewLive, &viewTone, &removeReference, &leave, &nextNotice, &dismissNotice, &sideA, &sideB, &ear, &settings,
-             &start, &goOn, &play, &keep, &preferA, &same, &preferB, &useIt, &keepMix, &done, &takeOff, &again, &back, &progress, &gain, &gainReset })
+             &start, &goOn, &play, &keep, &preferA, &same, &preferB, &useIt, &keepMix, &done, &takeOff, &again, &back, &gain, &gainReset })
         addChildComponent (child);
 
+    for (auto* c : std::initializer_list<Scaled*> { &start, &goOn, &play, &keep, &preferA, &same, &preferB, &useIt, &keepMix, &done, &takeOff, &again, &gain, &gainReset, &gainName, &gainValue, &note, &quieter, &louder, &cardTitle, &cardIdea, &cardTask, &skipCard })
+        c->onFloor = true;
+    headline.setTitle ("VocalLens");
     quieter.set ("Voice quieter");
     louder.set ("Voice louder");
     for (size_t i = 0; i < help.size(); ++i)
@@ -96,30 +97,18 @@ CoachView::CoachView (Coach& c)
     skipCard.onClick = [this] { cardSkipped = true; };
     keepMix.onClick = [this] { coach.useResult (false); coach.cancel(); };
 
-    setSize (1000, 640);
-    update();
-    startTimerHz (30);
+    addMouseListener (this, true);
+    stripes.wear (kBeatWorld);
+    pose.fill (0.4f);
+    setSize (1280, 800);
+    frame (0);
 }
 
-CoachView::~CoachView() = default;
+CoachView::~CoachView()     { removeMouseListener (this); }
 
 //==============================================================================
-void CoachView::timerCallback()
+bool CoachView::frame (float seconds)
 {
-    // The timer itself keeps running: nobody tells a child when a host shows its window later. Hidden or minimised, this is all it does.
-    if (isShowing())
-        update();
-}
-
-void CoachView::update()
-{
-    const auto now = juce::Time::getMillisecondCounterHiRes();
-    const auto seconds = (float) juce::jlimit (0.0, 0.2, (now - lastTime) * 0.001);
-    const auto lastPicture = (float) (picture.lightMs + picture.stretchMs + picture.lineMs) * 0.001f;
-    if (seconds < (calm() ? 0.09f : juce::jmin (0.09f, 3.0f * lastPicture)))
-        return;                                             // reduced motion, or a busy PC: fewer pictures. FL Studio shares this thread
-    lastTime = now;
-
     const auto stepBefore = check.step;
     const auto roundBefore = check.round;
     live = coach.live();
@@ -128,15 +117,12 @@ void CoachView::update()
     watch (seconds);
 
     const bool hadFocus = hasKeyboardFocus (true);
-    bool changed = notices();
+    bool changed = heights.advance (live, seconds);
+    changed = notices() || changed;
     changed = controls() || changed;
     changed = words() || changed;
     if (changed)
-        resized();
-
-    using Show = Picture::Show;
-    const bool pictured = check.step == Step::live || check.step == Step::listen;
-    picture.advance (live, reference, ! pictured ? Show::quiet : toneView ? Show::tone : Show::live, seconds);
+        layOut();
 
     if (check.step != stepBefore || check.round != roundBefore)
     {
@@ -152,6 +138,7 @@ void CoachView::update()
                 case Step::result:  (done.isVisible() ? done : useIt).grabKeyboardFocus(); break;
             }
     }
+    return stage (seconds) || changed;
 }
 
 void CoachView::watch (float seconds)
@@ -191,8 +178,8 @@ bool CoachView::words()
     juce::String where;
     switch (check.step)
     {
-        case Step::live:    w = toneView ? sayTone (live, reference, shownOver) : sayLive (live, missing, shownOver, picture.covered()); break;
-        case Step::listen:  w = missing == Missing::beat || missing == Missing::voice || missing == Missing::everything ? sayLive (live, missing, 0, picture.covered()) : sayListen (live, check); break;
+        case Step::live:    w = toneView ? sayTone (live, reference, shownOver) : sayLive (live, missing, shownOver, heights.beatOnTop); break;
+        case Step::listen:  w = missing == Missing::beat || missing == Missing::voice || missing == Missing::everything ? sayLive (live, missing, 0, heights.beatOnTop) : sayListen (live, check); break;
         case Step::set:     w = saySet (check);
                             where = "Setting " + juce::String (check.round) + " of " + juce::String (check.rounds); break;
         case Step::compare: w = sayCompare (check);
@@ -293,9 +280,7 @@ bool CoachView::controls()
         gain.setValue (live.gainDb, juce::dontSendNotification);
 
     show (goOn, step == Step::listen);
-    show (progress, step == Step::listen);
     goOn.setEnabled (check.canFinish);
-    progress.set (check.sungSeconds, check.sungNeeded);
 
     const bool waiting = check.songRunning;
     show (ear, step == Step::set);
@@ -347,6 +332,8 @@ bool CoachView::controls()
 }
 
 //==============================================================================
+void CoachView::mouseDown (const juce::MouseEvent& e)      { pressed = place.back (e.getEventRelativeTo (this).position); }
+
 void CoachView::hear (char side)
 {
     if (check.playing && check.hearing == side)
@@ -381,199 +368,290 @@ void CoachView::fileDragExit (const juce::StringArray&)                     { dr
 void CoachView::filesDropped (const juce::StringArray& files, int, int)     { dropping = false; repaint(); coach.loadReference (juce::File (files[0])); }
 
 //==============================================================================
-void CoachView::paint (juce::Graphics& g)
+namespace
 {
-    g.fillAll (colour::dark);
-
-    paintName (g, u);
-
-    if (help[0].isVisible())
+    // The ground each step stands on. It says nothing about the sound: in the ear check nothing on the page may.
+    float ground (Step step, char playing, float x)
     {
-        g.setColour (colour::blue300);
-        g.setFont (font (14.0f * u, true));
-        for (size_t i = 0; i < help.size(); ++i)
-            g.drawText (juce::String (i + 1), help[i].getBounds().withX (roundToInt (32.0f * u)).withWidth (roundToInt (20.0f * u)).withHeight (roundToInt (19.0f * u)), Justification::centredLeft, false);
+        const auto wave = std::sin (x / 210.0f + 0.6f);
+        if (step == Step::set)     return 0.24f + 0.05f * wave;
+        if (step == Step::result)  return 0.84f + 0.03f * wave;
+        const auto hill = [x] (float at_) { const auto d = (x - at_) / 210.0f; return 0.34f * std::exp (-d * d); };
+        return 0.30f + (playing == 'A' ? hill (340) : playing == 'B' ? hill (940) : 0.0f);
+    }
+    const char* wordOf (Step step, bool tone) { return tone ? "SONG" : step == Step::live ? "CHECK" : step == Step::listen ? "LISTEN" : ""; }
+}
+
+bool CoachView::stage (float seconds)
+{
+    bool moved = false;
+    const auto follow = [&] (float& x, float target, float speed)
+    {
+        if (juce::exactlyEqual (x, target)) return;
+        x += (target - x) * ease (speed, seconds);
+        if (std::abs (target - x) < 0.0015f) x = target;
+        moved = true;
+    };
+    const auto step = check.step;
+    const int world = step == Step::live ? (toneView ? 0 : kBeatWorld) : step == Step::listen ? 2 : step == Step::set ? 9 : step == Step::compare ? 4 : 5;
+    if (world != stripes.world())
+    {
+        stripes.turnTo (world, pressed);
+        rise = calm() ? 1.0f : 0.0f;
+        dress();
+        moved = true;
+    }
+    follow (rise, 1, 5);
+
+    if (toneView)                                           // both songs on one scale of their own
+    {
+        float high = -200, low = 200;
+        for (size_t i = 0; i < kBands; ++i)
+        {
+            high = juce::jmax (high, reference.tone[i], reference.yourToneKnown ? reference.yourTone[i] : -200.0f);
+            low  = juce::jmin (low,  reference.tone[i], reference.yourToneKnown ? reference.yourTone[i] : 200.0f);
+        }
+        low = juce::jmax (low, high - 60.0f);
+        const auto height = [&] (float db) { return juce::jmax (0.0f, 0.08f + 0.86f * (db - low) / juce::jmax (1.0f, high - low)); };
+        for (size_t i = 0; i < kBands; ++i)
+        {
+            follow (theirs[i], height (reference.tone[i]), 8);
+            follow (mine[i], reference.yourToneKnown ? height (reference.yourTone[i]) : 0.0f, 8);
+        }
     }
 
-    if (! warnSign.isEmpty())
+    const bool sound = step == Step::live || step == Step::listen;
+    const auto playing = check.playing && ! check.songRunning ? check.hearing : ' ';
+    for (int b = 0; b < kBands; ++b)
     {
-        const auto box = warnSign.toFloat().reduced (1.5f * u);
+        const auto i = (size_t) b;
+        auto target = ground (step, playing, kLeft + kWide * (float) b / (float) (kBands - 1));
+        if (toneView)
+        {
+            float sum = 0;
+            for (int k = -6; k <= 6; ++k) sum += theirs[(size_t) juce::jlimit (0, kBands - 1, b + k)];
+            target = 0.30f + 0.62f * sum / 13.0f;
+        }
+        else if (sound) target = heights.crest[i];
+        follow (pose[i], target * tall / kTall, sound && ! toneView ? 20.0f : 6.0f);
+    }
+    for (size_t z = 0; z < clear.size(); ++z) follow (clear[z], heights.gapKnown && ! heights.beatOnTop[z] ? 1.0f : 0.0f, 6);
+    moved = stripes.advance (seconds, pose, sound && ! toneView ? heights.hit : 0.0f) || moved;
+    lively = stripes.swinging || rise < 1;
+    return moved;
+}
+
+//==============================================================================
+void CoachView::paintLive (juce::Graphics& g)
+{
+    const auto& k = skin();
+    const juce::PathStrokeType round (2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    const auto curve = [this] (const Curve& c) { return trace ([&] (int b) { return kBase - tall * c[(size_t) b]; }); };
+    if (live.beatArrived && live.voiceHeard)                // where the beat stands over the voice
+    {
+        const auto px = [] (int b) { return kLeft + kWide * (float) b / (float) (kBands - 1); };
+        juce::Path over;
+        over.startNewSubPath (px (0), kBase - tall * juce::jmax (heights.beat[0], heights.after[0]));
+        for (int b = 1; b < kBands; ++b) over.lineTo (px (b), kBase - tall * juce::jmax (heights.beat[(size_t) b], heights.after[(size_t) b]));
+        for (int b = kBands; --b >= 0;)  over.lineTo (px (b), kBase - tall * heights.after[(size_t) b]);
+        over.closeSubPath();
+        g.setColour (k.change.withAlpha (0.24f));
+        g.fillPath (over);
+    }
+    g.setColour (k.ink);
+    g.fillPath (dashed (curve (heights.beat), 2.2f, 2.2f, 5.0f));
+    const auto voice = curve (heights.after);
+    g.setColour (k.paper().withAlpha (0.45f)); g.strokePath (voice, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved));
+    g.setColour (k.change);                    g.strokePath (voice, round);
+}
+
+void CoachView::paintReference (juce::Graphics& g)
+{
+    const auto& k = skin();
+    const auto curve = [this] (const Curve& c) { return trace ([&] (int b) { return kBase - tall * c[(size_t) b]; }); };
+    const auto line = curve (theirs);
+    g.setColour (k.paper().withAlpha (0.6f)); g.strokePath (line, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved));
+    g.setColour (k.ink);                      g.fillPath (dashed (line, 2.6f, 9, 6));
+    if (! reference.yourToneKnown) return;
+    const auto own = curve (mine);
+    g.setColour (k.paper().withAlpha (0.45f)); g.strokePath (own, juce::PathStrokeType (6.0f, juce::PathStrokeType::curved));
+    g.setColour (k.change);                    g.strokePath (own, juce::PathStrokeType (2.8f, juce::PathStrokeType::curved));
+}
+
+void CoachView::paintPage (juce::Graphics& g)
+{
+    const auto& k = skin();
+    const auto step = check.step;
+    g.setColour (k.ink);
+    if (help[0].isVisible())
+    {
+        g.setFont (font (16, 700));
+        for (size_t i = 0; i < help.size(); ++i)
+            g.drawText (juce::String (i + 1), juce::Rectangle<float> (42, place.back (help[i].getPosition().toFloat()).y, 18, 20), Justification::centredLeft, false);
+    }
+    if (noticeTitle.isVisible())
+    {
         juce::Path p;
-        p.addTriangle (box.getCentreX(), box.getY(), box.getRight(), box.getBottom(), box.getX(), box.getBottom());
-        g.setColour (colour::warn);
-        g.strokePath (p, juce::PathStrokeType (1.8f * u, juce::PathStrokeType::curved));
-        g.fillRect (juce::Rectangle<float> (1.8f * u, 5.0f * u).withCentre ({ box.getCentreX(), box.getY() + box.getHeight() * 0.56f }));
-        g.fillRect (juce::Rectangle<float> (1.8f * u, 1.8f * u).withCentre ({ box.getCentreX(), box.getY() + box.getHeight() * 0.84f }));
+        p.addTriangle (warnSign.x + 10, warnSign.y, warnSign.x + 20, warnSign.y + 18, warnSign.x, warnSign.y + 18);
+        g.fillPath (p);
+        g.setColour (k.paper());
+        g.fillRect (juce::Rectangle<float> (2, 6).withCentre ({ warnSign.x + 10, warnSign.y + 10 }));
+        g.fillRect (juce::Rectangle<float> (2, 2).withCentre ({ warnSign.x + 10, warnSign.y + 15.5f }));
+        g.setColour (k.ink);
+    }
+    if (step == Step::result)
+        return ui::paintFigure (g, std::abs (check.result.changeDb) < 0.05f ? "0 dB" : signedDecibels (check.result.changeDb).replaceCharacter ((juce::juce_wchar) 0xa0, ' '), 48, 500, 130 * mix (0.1f, 1, rise), 330, clamp (std::abs (check.result.changeDb) / 10));
+
+    const juce::String word (wordOf (step, toneView));
+    if (word.isEmpty()) return;
+
+    // The word, sung as high as the voice. While it listens, it fills up with the seconds it has heard.
+    const auto line = setLine (word, kLeft + 90, kWide - 180, 0.28f, 0.085f);
+    juce::Path letters;
+    letters.setUsingNonZeroWinding (false);
+    for (const auto& l : line.letters)
+    {
+        const auto high = kTall * juce::jmax (0.02f, at (pose, l.x + l.w * 0.5f) * rise);
+        const auto weight = line.unit * (toneView ? 0.18f : 0.28f);
+        addLetter (letters, glyph (l.c, l.w, high, weight, juce::jmin (weight * 0.85f, high * 0.12f)), l.x, kBase - 7, high, [&] (float X) { return kTall * at (pose, X) * rise / high; });
+    }
+    if (step == Step::listen)
+    {
+        g.strokePath (letters, juce::PathStrokeType (1.5f));
+        juce::Graphics::ScopedSaveState state (g);
+        g.reduceClipRegion (juce::Rectangle<float>::leftTopRightBottom (0, 0, kLeft + 90 + (line.end - kLeft - 90) * clamp (check.sungSeconds / juce::jmax (1.0f, check.sungNeeded)), kFloor).toNearestInt());
+        g.fillPath (letters);
+    }
+    else g.fillPath (letters);
+
+    if (toneView) paintReference (g); else paintLive (g);
+    paintScale (g, toneView ? Heights() : heights, k, tall);
+
+    // What is what, on the empty side of the floor's edge
+    auto x = 42.0f;
+    const auto y = kBase - tall - 14;
+    g.setFont (font (14));
+    const auto entry = [&] (const juce::String& text, int style)
+    {
+        juce::Path sample;
+        sample.startNewSubPath (x, y); sample.lineTo (x + 28, y);
+        g.setColour (style == 0 ? k.change : k.ink);
+        if (style == 0) g.strokePath (sample, juce::PathStrokeType (2.8f)); else g.fillPath (style == 1 ? dashed (sample, 2.6f, 9, 6) : dashed (sample, 2.2f, 2.2f, 5.0f));
+        const auto wide = juce::jmin (520.0f, juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), text) + 2);
+        g.setColour (k.ink);
+        g.drawText (text, juce::Rectangle<float> (x + 36, y - 10, wide, 20), Justification::centredLeft, true);
+        x += wide + 58;
+    };
+    if (toneView) { if (reference.yourToneKnown) entry ("Your mix so far", 0); entry (reference.name, 1); }
+    else          { entry ("Your voice", 0); entry ("The beat", 2); }
+
+    // The five zones in the typeface of the tools: heavy where the voice stands clear of the beat
+    for (size_t z = 0; z < kZones.size(); ++z)
+    {
+        const auto from = xOf (kZones[z].low), wide = xOf (kZones[z].high) - from;
+        const auto name = juce::String (kZones[z].name).toUpperCase();
+        const auto unit = juce::jmin (26.0f, (wide - 26) / setLine (name, 0, 0, 0.3f, 0.12f, 1).end);
+        const auto start_ = from + (wide - setLine (name, 0, 0, 0.3f, 0.12f, unit).end) * 0.5f;
+        juce::Path p;
+        p.setUsingNonZeroWinding (false);
+        const auto stem = unit * mix (0.13f, 0.36f, toneView ? 0.4f : clear[z]);
+        for (const auto& l : setLine (name, start_, 0, 0.3f, 0.12f, unit).letters)
+        {
+            if (l.c == 'I') { addLetter (p, glyph ('I', stem, 38, stem, stem), l.x + (l.w - stem) * 0.5f, 676, 38); continue; }
+            addLetter (p, glyph (l.c, l.w, 38, stem, juce::jmin (stem, 38 * 0.15f)), l.x, 676, 38);
+        }
+        g.setColour (k.pale());
+        g.fillPath (p);
+        g.fillRect (juce::Rectangle<float> (from + 3, 628, wide - 6, 1.5f));
+        g.setFont (font (14));
+        const auto centred = [&] (const juce::String& t, float cy) { g.drawText (t, juce::Rectangle<float> (from, cy, wide, 18), Justification::centred, false); };
+        centred (kZones[z].range, 682);
+        if (! toneView && heights.gapKnown) centred (heights.beatOnTop[z] ? "beat is louder" : "voice is clear", 701);
     }
 }
 
 void CoachView::paintOverChildren (juce::Graphics& g)
 {
-    if (! dropping)
-        return;
-    g.fillAll (colour::dark.withAlpha (0.93f));
-    g.setColour (colour::blue400);
-    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (12.0f * u), 6.0f * u, 2.0f);
-    g.setColour (colour::ink);
-    g.setFont (font (22.0f * u, true));
-    g.drawText ("Drop it to see it beside your mix", getLocalBounds(), Justification::centred, false);
+    if (! dropping) return;
+    const auto& k = skin();
+    g.fillAll (k.ink.withAlpha (0.95f));
+    g.addTransform (place.onto);
+    g.setColour (k.pale());
+    juce::Path p;
+    p.setUsingNonZeroWinding (false);
+    addWord (p, "DROP", 160, 520, 960, 280, 0.34f, 0.15f);
+    g.fillPath (p);
+    g.setFont (font (28, 700));
+    g.drawText ("Drop it to see it beside your mix", juce::Rectangle<float> (160, 560, 960, 40), Justification::centredLeft, false);
 }
 
-void CoachView::resized()
+void CoachView::layOut()
 {
-    const auto fit = juce::jmin ((float) getWidth() / 1000.0f, (float) getHeight() / 640.0f);
-    u = fit > 1.0f ? 1.0f + 0.6f * (fit - 1.0f) : 1.0f;     // a bigger window gives more room and somewhat bigger words
-    for (auto* child : getChildren())
-        if (auto* s = dynamic_cast<Scaled*> (child))
-            s->u = u;
-
-    const auto px = [this] (float v) { return roundToInt (v * u); };
-    auto area = getLocalBounds();
-    const int margin = px (32), gap = px (8), tall = px (40);
-    const int inset = px (10);                              // a quiet button has no edge, so its text is what lines up
-
-    // Top: name on the left, the way out or the reference on the right.
-    auto header = area.removeFromTop (px (52)).withTrimmedRight (margin - inset).withTrimmedLeft (px (headerRoom));
-    const auto right = [&] (Button& b, juce::Rectangle<int>& row, int height)
+    const auto u = place.u;
+    // How tall a text gets depends on its width, so everything under it moves
+    const auto stack = [&] (Text& t, float x, float y, float w)
     {
-        if (b.isVisible())
-        {
-            b.place (row.removeFromRight (b.widthFor()).withSizeKeepingCentre (b.widthFor(), height));
-            row.removeFromRight (gap);
-        }
+        const auto h = (float) t.heightFor (roundToInt (w * u)) / u;
+        put (t, x, y, w, h + 1);
+        return y + h;
     };
-    const auto left = [&] (Button& b, juce::Rectangle<int>& row, int width = 0)
-    {
-        if (b.isVisible())
-        {
-            const auto wide = juce::jmax (width, b.widthFor());
-            b.place (row.removeFromLeft (wide).withSizeKeepingCentre (wide, tall));
-            row.removeFromLeft (gap);
-        }
-    };
-    for (auto* b : { &leave, &back, &addReference, &viewTone, &viewLive })
-        right (*b, header, px (32));
-    header.removeFromRight (gap);
-    stepName.setBounds (header);
+    const auto width = [&] (Button& b) { return (float) b.widthFor() / u + 1; };
+
+    // Top: the way out or the reference on the right.
+    auto right = 1240.0f;
+    for (auto* b : { &leave, &back, &addReference, &viewTone, &viewLive, &removeReference })
+        if (b->isVisible()) { const auto w = width (*b); put (*b, right - w, 20, w, 30); right -= w + 18; }
+    put (stepName, right - 260, 20, 260, 30);
 
     // Words, then what is shown, then what can be done.
-    auto text = area.withTrimmedLeft (margin).withTrimmedRight (margin);
-    text.removeFromTop (px (10));
-    const auto lines = juce::jmin (text.getWidth(), px (860));
-    headline.setBounds (text.removeFromTop (headline.heightFor (text.getWidth())));
-    text.removeFromTop (px (6));
-    detail.setBounds (text.removeFromTop (detail.heightFor (lines)).withWidth (lines));
-
-    for (auto& step : help)
-        if (step.isVisible())
-        {
-            text.removeFromTop (px (&step == &help[0] ? 12.0f : 6.0f));
-            const auto wide = lines - px (24);
-            step.setBounds (text.removeFromTop (step.heightFor (wide)).withWidth (wide).translated (px (24), 0));
-        }
-
-    const auto oldSign = warnSign;
-    warnSign = {};
+    auto y = stack (headline, 40, 68, 1100) + 6;
+    y = stack (detail, 41, y, 900);
+    for (auto& s : help) if (s.isVisible()) y = stack (s, 64, y + 9, 860);
     if (noticeTitle.isVisible())
     {
-        text.removeFromTop (px (14));
-        auto row = text.withTrimmedRight (-inset);
+        y += 14;
+        auto edge = 1240.0f;
         for (auto* b : { &nextNotice, &dismissNotice })
-            if (b->isVisible())
-            {
-                b->place (row.removeFromRight (b->widthFor()).withHeight (px (32)).translated (0, -px (7)));      // on the line of the words beside it
-                row.removeFromRight (gap);
-            }
-        warnSign = row.removeFromLeft (px (20)).withHeight (px (18));
-        row.removeFromLeft (px (10));
-        row.setWidth (juce::jmin (row.getWidth(), px (740)));
-        auto rest = row;
-        noticeTitle.setBounds (rest.removeFromTop (noticeTitle.heightFor (row.getWidth())));
-        rest.removeFromTop (px (2));
-        noticeLook.setBounds (rest.removeFromTop (noticeLook.heightFor (row.getWidth())));
-        text.setTop (juce::jmax (noticeLook.getBottom(), nextNotice.isVisible() || dismissNotice.isVisible() ? row.getY() + px (25) : 0));
+            if (b->isVisible()) { const auto w = width (*b); put (*b, edge - w, y - 5, w, 30); edge -= w + 18; }
+        warnSign = { 42, y + 2 };
+        y = stack (noticeTitle, 72, y, 840);
+        if (noticeLook.isVisible()) y = stack (noticeLook, 72, y + 2, 840);
     }
-    if (oldSign != warnSign || help[0].isVisible())
-        repaint();
+    tall = juce::jlimit (90.0f, kTall, kBase - y - 44);
 
-    area.setTop (text.getY() + px (12));
-    auto bar = area.removeFromBottom (px (76)).withTrimmedLeft (margin).withTrimmedRight (margin);
+    // The stage
+    ear.setBounds (place.box (0, 180, 1280, kFloor - 180).withX (0).withWidth (getWidth()));
+    const auto ends = (float) quieter.heightFor (400) / u + 1;
+    put (quieter, 62, 612, 400, ends); put (louder, 818, 612, 400, ends);
+    put (sideA, 80, 210, 540, 376); put (sideB, 660, 210, 540, 376);
+    put (settings, 470, 370, 760, 160);
 
-    picture.setBounds (area);
-    if (removeReference.isVisible())                        // beside the name of what it removes
-        removeReference.place (area.withTrimmedRight (margin - inset).withHeight (px (32)).translated (0, px (4)).removeFromRight (removeReference.widthFor()));
-
-    const auto stage = area.withTrimmedLeft (margin).withTrimmedRight (margin);
-    const auto answerWidth = (juce::jmin (stage.getWidth(), px (600)) - 2 * gap) / 3;
-    const auto trio = 3 * answerWidth + 2 * gap;            // A and B, and the three answers under them, share one width
-    if (ear.isVisible())
+    // The floor
+    if (check.step == Step::result)
     {
-        auto box = stage.withSizeKeepingCentre (juce::jmin (stage.getWidth(), px (720)), px (76));
-        ear.place (box);
-        auto ends = box.translated (0, px (76 + 14)).withHeight (quieter.heightFor (box.getWidth())).reduced (px (18), 0);
-        quieter.setBounds (ends.removeFromLeft (ends.getWidth() / 2));
-        louder.setBounds (ends);
+        const auto w = width (skipCard);
+        put (skipCard, 1240 - w, 612, w, 30);
+        auto down = stack (cardTitle, 42, 616, 900) + 3;
+        down = stack (cardIdea, 42, down, 1000) + 3;
+        stack (cardTask, 42, down, 1000);
     }
-    if (sideA.isVisible())
-    {
-        const auto space = px (20);
-        auto box = stage.withSizeKeepingCentre (trio, juce::jmin (stage.getHeight() - px (16), px (210)));
-        const auto wide = (box.getWidth() - space) / 2;
-        sideA.place (box.removeFromLeft (wide));
-        sideB.place (box.removeFromRight (wide));
-    }
-    if (settings.isVisible())
-    {
-        auto rest = stage.withTrimmedBottom (px (10));
-        const auto wide = juce::jmin (stage.getWidth() - skipCard.widthFor() - px (24), px (680));
-        const auto needed = cardTitle.heightFor (wide) + cardIdea.heightFor (wide) + cardTask.heightFor (wide) + px (8);
-        const bool room = cardTitle.isVisible() && rest.getHeight() >= needed + px (140 + 12);       // in a small window the result comes first
-        auto card = room ? rest.removeFromBottom (needed).withTrimmedRight (-inset) : juce::Rectangle<int>();
-        skipCard.setBounds ({});
-        if (room)
-            skipCard.place (card.removeFromRight (skipCard.widthFor()).withHeight (px (32)).translated (0, -px (7)));
-        card.setWidth (room ? wide : 0);
-        cardTitle.setBounds (card.removeFromTop (cardTitle.heightFor (wide)));
-        card.removeFromTop (juce::jmin (px (3), card.getHeight()));
-        cardIdea.setBounds (card.removeFromTop (cardIdea.heightFor (wide)));
-        card.removeFromTop (juce::jmin (px (3), card.getHeight()));
-        cardTask.setBounds (card);
-        settings.setBounds (rest.withSizeKeepingCentre (stage.getWidth(), px (140)).constrainedWithin (rest));
-    }
-
-    // Actions. The three answers sit under A and B, in the same order.
-    if (preferA.isVisible())
-    {
-        auto answers = area.withTop (bar.getY()).withBottom (bar.getBottom()).withSizeKeepingCentre (trio, tall);
-        for (auto* b : { &preferA, &same, &preferB })
-            left (*b, answers, answerWidth);
-    }
-    bar.setRight (bar.getRight() + inset);
-    right (again, bar, px (32));
-    const auto choiceWidth = juce::jmax (useIt.widthFor(), keepMix.widthFor());
-    left (useIt, bar, choiceWidth);
-    left (keepMix, bar, choiceWidth);
-    for (auto* b : { &start, &goOn, &play, &keep, &done, &takeOff })
-        left (*b, bar, b == &play ? px (110) : 0);
-
-    if (note.isVisible())
-    {
-        bar.removeFromRight (again.isVisible() ? px (4) : inset);
-        const auto wide = juce::jmin (bar.getWidth() - px (12), px (260));
-        note.setBounds (bar.removeFromRight (wide).withSizeKeepingCentre (wide, note.heightFor (wide)));
-    }
-    if (progress.isVisible())
-        progress.setBounds (bar.withTrimmedLeft (px (16)).withWidth (progress.widthFor()));
-
+    put (preferA, 240, 640, 256, 50); put (same, 512, 640, 256, 50); put (preferB, 784, 640, 256, 50);
+    const bool sets = check.step == Step::set;
+    if (sets) { put (play, 474, 654, 150, 52); put (keep, 640, 654, 166, 52); }
+    play.design = keep.design = sets ? 18.0f : 15.0f;
+    auto x = 40.0f;
+    for (auto* b : { &useIt, &keepMix, &start, &goOn, &done, &takeOff })
+        if (b->isVisible()) { const auto w = width (*b); put (*b, x, 742, w, 40); x += w + 12; }
+    right = 1240;
+    if (again.isVisible()) { const auto w = width (again); put (again, right - w, 747, w, 30); right -= w + 26; }
+    if (note.isVisible())  { const auto h = (float) note.heightFor (roundToInt (320 * u)) / u + 1; put (note, right - 320, 762 - h * 0.5f, 320, h); }
     if (gain.isVisible())
     {
-        bar.removeFromRight (inset);
-        gain.place (bar.removeFromRight (px (180)).withSizeKeepingCentre (px (180), px (28)));
-        bar.removeFromRight (px (8));
-        gainValue.setBounds (bar.removeFromRight (px (76)));
-        gainName.setBounds (bar.removeFromRight (gainName.widthOf()));
-        bar.removeFromRight (px (6));
-        right (gainReset, bar, px (32));
+        put (gain, 1040, 748, 204, 28);
+        put (gainValue, 936, 746, 96, 32);
+        put (gainName, 836, 746, 92, 32);
+        const auto w = width (gainReset);
+        put (gainReset, 822 - w, 747, w, 30);
     }
 }
 }

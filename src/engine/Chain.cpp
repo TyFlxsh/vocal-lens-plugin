@@ -76,6 +76,7 @@ void Chain::prepare (double sampleRate)
         tail[i].prepare (tailLength[i] + ms (kMostWobbleMs) + 4);
     }
     ahead.prepare (ms (30));
+    for (size_t i = 0; i < haze.size(); ++i) haze[i].prepare (hazeLength[i] = ms (std::array { 7.1f, 11.3f, 17.9f }[i]) | 1);
     for (auto& e : echo) e.prepare (ms (3100));
     reset();
 }
@@ -128,6 +129,7 @@ void Chain::reset() noexcept
     hearLow = {}; peakHold = peakSmooth = rms = bodyFast = bodySlow = bodySmooth = 0;
     for (auto& f : tone) f.clear();
     toneRuns = {}; warmLast = {};
+    sideCut.clear(); sideCutMix = 0; hazeRuns = false; sides = {};
     const auto wipe = [] (Line& l) { std::fill (l.data.begin(), l.data.end(), 0.0f); };
     for (auto& l : smear) wipe (l);
     for (auto& l : tail) wipe (l);
@@ -137,14 +139,16 @@ void Chain::reset() noexcept
     echoNow = echoNext = echoFade = 0; spaceIdle = 1 << 30;
     dryPower = wetPower = matchWeight = 0; matchKnown = false; matchDb = 0;
     for (auto& d : doing) d = 0;
+    for (auto& w : wide) w = 0;
     for (auto& s : shapeNow) s = 0;
 }
 
 double Chain::tailSeconds (const Settings& s)
 {
-    if (s[cSpaceOn] < 0.5f || s[cRole] > 0.5f) return 0;
+    const double opened = s[cRole] < 0.5f && s[cWideOn] > 0.5f && s[cWidth] > 0 ? 0.2 : 0;
+    if (s[cSpaceOn] < 0.5f || s[cRole] > 0.5f) return opened;
     const double repeats = s[cEchoRepeat] > 1 ? 1 + std::log (0.001) / std::log (s[cEchoRepeat] * 0.01) : 1;
-    return (s[cReverb] > 0 ? s[cReverbSize] + 0.2 : 0) + (s[cEcho] > 0 ? juce::jmin (30.0, 3.0 * repeats) : 0);
+    return opened + (s[cReverb] > 0 ? s[cReverbSize] + 0.2 : 0) + (s[cEcho] > 0 ? juce::jmin (30.0, 3.0 * repeats) : 0);
 }
 
 float Chain::matchGain() const noexcept { return matchKnown ? gainOf (matchDb) : 1.0f; }
@@ -170,10 +174,11 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
     const bool onBeat = want[cRole] > 0.5f;
     if (begins)
     {
-        for (int c = cLowCut; c < cCleanOn; ++c)
+        for (int c = cLowCut; c < kControls; ++c)
         {
+            if (isSwitch (c)) continue;
             const auto& info = kControlInfo[(size_t) c];
-            const bool amount = c == cQuiet || c == cSmooth || c == cEss || c == cRide || c == cPress || c == cBody || c == cPresence || c == cAir || c == cWarm || c == cRoom || c == cReverb || c == cEcho;
+            const bool amount = c == cQuiet || c == cSmooth || c == cEss || c == cRide || c == cPress || c == cBody || c == cPresence || c == cAir || c == cWarm || c == cRoom || c == cReverb || c == cEcho || c == cWidth;
             auto goal = juce::jlimit (info.low, info.high, want[(size_t) c]);
             if (amount && (want[(size_t) switchOf (info.module)] < 0.5f || (onBeat && info.module != Module::room))) goal = 0;
             auto& t = to[(size_t) c];
@@ -183,14 +188,23 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
             if (fresh) t.before = t.now;
         }
         fresh = false;
-        atRest = want[cLowCut] <= kNoCut + 0.5f && juce::exactlyEqual (cutMix, 0.0f) && ! bankRuns && ! essRuns && ! presses && juce::exactlyEqual (quietGain, 1.0f) && juce::exactlyEqual (rideTo, 1.0f) && juce::exactlyEqual (roomTrimNow, 0.0f);
-        for (const auto c : { cQuiet, cSmooth, cEss, cRide, cPress, cBody, cPresence, cAir, cWarm, cRoom, cReverb, cEcho }) atRest = atRest && juce::exactlyEqual (to[c].now, 0.0f) && juce::exactlyEqual (to[c].before, 0.0f);
+        atRest = want[cLowCut] <= kNoCut + 0.5f && want[cWideLow] <= kNoCut + 0.5f && juce::exactlyEqual (sideCutMix, 0.0f) && juce::exactlyEqual (cutMix, 0.0f) && ! bankRuns && ! essRuns && ! presses && juce::exactlyEqual (quietGain, 1.0f) && juce::exactlyEqual (rideTo, 1.0f) && juce::exactlyEqual (roomTrimNow, 0.0f);
+        for (const auto c : { cQuiet, cSmooth, cEss, cRide, cPress, cBody, cPresence, cAir, cWarm, cRoom, cReverb, cEcho, cWidth }) atRest = atRest && juce::exactlyEqual (to[c].now, 0.0f) && juce::exactlyEqual (to[c].before, 0.0f);
     }
     const auto now = [this] (Control c) { return to[(size_t) c].now; };
     const auto part = [this] (Control c) { return to[(size_t) c].now * 0.01f; };
     // where a moving amount is at one sample of this step
     const auto at = [this] (Control c, int i) { const auto& t = to[(size_t) c]; return (t.before + (t.now - t.before) * (float) (phase + i + 1) / (float) kStep) * 0.01f; };
     const auto perSample = [this] (float ms) { return share (rate, ms); };
+    // How wide the voice is after each tool. When a plug-in in front has opened it already, the tools before Wide show how it was before that
+    const auto keeps = 1 - std::exp (-n / (0.3 * rate));
+    const auto width = [&] (Module m)
+    {
+        if (channels < 2 || atRest) return;
+        auto& s = sides[(size_t) m];
+        s.add (x, n, keeps);
+        wide[(size_t) m] = m < Module::wide && help.widthBefore >= 0 ? help.widthBefore : s.width();
+    };
 
     if (begins)
     {
@@ -203,7 +217,8 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
         sungLately = sings ? (int) (0.4 * rate) : juce::jmax (0, sungLately - kStep);
         roomAim   = roomTrim;
         // Between the lines the hand stays where it is, then goes home: a breath must not be lifted like a quiet word
-        const auto rideAim = sings ? part (cRide) * rideTowards (voiceAt + beatLift (want, sideLufs) * part (cRideBeat), voiceLufs) : 0.0f;
+        const auto lift = beatLift (want, sideLufs) * part (cRideBeat);
+        const auto rideAim = ! sings ? 0.0f : part (cRide) * (help.rides ? 0.85f * lift + help.rideMisses * rideTowards (voiceAt, voiceLufs) : rideTowards (voiceAt + lift, voiceLufs));
         rideDb += (part (cRide) <= 0 ? whole (60) : sings ? whole (180) : sungLately > 0 ? 0.0f : whole (900)) * (rideAim - rideDb);
         if (part (cRide) <= 0 && (std::abs (rideDb) < 0.003f)) rideDb = 0;
         else if (part (cRide) <= 0 && ! sings) rideDb *= 0.98f;
@@ -289,6 +304,7 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
         }
     }
     doing[(size_t) Module::clean] = dbOf (quietGain);
+    width (Module::clean);
 
     //---------------------------------------------------------------- Smooth and Uncover: the moving filter
     if (bankRuns)                                               // both sides at once. A bell at 0 dB passes its input unchanged, but its memory must keep running
@@ -327,6 +343,8 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
         }
     }
 
+    width (Module::smooth);
+
     //---------------------------------------------------------------- De-ess
     if (part (cEss) > 0 || essRuns)
     {
@@ -352,6 +370,7 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
         }
     }
     doing[(size_t) Module::ess] = essDb;
+    width (Module::ess);
 
     //---------------------------------------------------------------- Ride
     if (! juce::exactlyEqual (rideFrom, 1.0f) || ! juce::exactlyEqual (rideTo, 1.0f))
@@ -368,6 +387,7 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
     }
     else rideCatch = 1;
     doing[(size_t) Module::ride] = rideDb;
+    width (Module::ride);
 
     //---------------------------------------------------------------- Press
     if (presses)
@@ -409,6 +429,7 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
     }
     else peakSmooth = bodySmooth = peakHold = bodyFast = bodySlow = bodyWants = makeUpNow = 0;
     doing[(size_t) Module::press] = -(peakSmooth + bodySmooth);
+    width (Module::press);
 
     //---------------------------------------------------------------- Tone
     for (size_t t = 0; t < 3; ++t)
@@ -427,6 +448,8 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
             for (int c = 0; c < channels; ++c) x[c][i] = tone[t].next (x[c][i], (size_t) c);
         }
     }
+
+    width (Module::tone);
 
     //---------------------------------------------------------------- Warm
     float harmonics = 0;
@@ -447,8 +470,21 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
     else warmLast = {};
     doing[(size_t) Module::warm] = harmonics > 0 ? dbOf (harmonics) - voiceAt : 0.0f;
 
-    //---------------------------------------------------------------- Space
+    width (Module::warm);
+    width (Module::room);                                       // Uncover shares the filter with Smooth, further up
+
+    //---------------------------------------------------------------- Wide and Space
+    widen (x, channels, n);
+    width (Module::wide);
     space (x, channels, n);
+    width (Module::space);
+    oneChannel = channels < 2;
+    if (atRest && channels > 1)                                 // one measurement is true for all
+    {
+        sides[0].add (x, n, keeps);
+        sides.fill (sides[0]);
+        for (int m = 0; m < kModules; ++m) wide[(size_t) m] = m < (int) Module::wide && help.widthBefore >= 0 ? help.widthBefore : sides[0].width();
+    }
 
     //---------------------------------------------------------------- how much louder the result is, for a fair comparison
     double wetNow = 0;
@@ -461,7 +497,7 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
         dryPower += w * (dryNow - dryPower); wetPower += w * (wetNow - wetPower); matchWeight += w * (1 - matchWeight);
         if (matchWeight > 0.15 && dryPower > 1e-9 && wetPower > 1e-9)
         {
-            matchDb = juce::jlimit (-24.0f, 24.0f, (float) (10 * std::log10 (wetPower / dryPower)));
+            matchDb = juce::jlimit (-24.0f, 24.0f, (float) (10 * std::log10 (wetPower / dryPower)) + extraDb);
             matchKnown = true;
         }
     }
@@ -471,7 +507,7 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
 void Chain::analyse() noexcept
 {
     const auto amountSmooth = to[cSmooth].now, amountRoom = to[cRoom].now;
-    if (amountSmooth <= 0 && amountRoom <= 0)
+    if (amountSmooth <= 0 && amountRoom <= 0 && ! help.fills)
     {
         target = aim = {}; roomTrim = 0;
         doing[(size_t) Module::smooth] = doing[(size_t) Module::room] = 0;
@@ -591,12 +627,13 @@ void Chain::shapeTargets() noexcept
         target[i] = cutDb[i] + moveDb[i];
         deepest = juce::jmin (deepest, cutDb[i]);
         shapeNow[i] = target[i] + 20 * std::log10 (1 + roomTrim);
+        target[i] += help.fill[i];
     }
     for (int b = 0; b < bands; ++b)
     {
         float sum = 0;
         for (int j = 0; j < bands; ++j) sum += solve[(size_t) (b * kShapeBands + j)] * target[(size_t) j];
-        aim[(size_t) b] = juce::jlimit (-24.0f, 12.0f, sum);
+        aim[(size_t) b] = juce::jlimit (-24.0f, help.fills ? 24.0f : 12.0f, sum);
     }
     doing[(size_t) Module::smooth] = deepest;
     doing[(size_t) Module::room] = moved;
@@ -618,6 +655,63 @@ float Chain::warmShape (double u, size_t c) noexcept
     u = juce::jlimit (-60.0, 60.0, u);
     const auto last = std::exchange (warmLast[c], u), d = u - last;
     return (float) (std::abs (d) < 1e-3 ? curve (0.5 * (u + last)) : (integral (u) - integral (last)) / d);
+}
+
+//============================================================================== the sides
+// Only the sides are touched: what is added on the left is taken away on the right, so one speaker, which plays both, plays what it played before.
+void Chain::widen (float* const* x, int channels, int n) noexcept
+{
+    const auto& w = to[cWidth];
+    const bool opens = w.now > 0 || w.before > 0;
+    const auto cutAim = want[cWideLow] > kNoCut + 0.5f && want[cWideOn] > 0.5f && want[cRole] < 0.5f ? 1.0f : 0.0f;
+    const auto loud = [&s = sides[(size_t) Module::wide]] { return s.middle > 0 ? juce::jlimit (-60.0f, 24.0f, (float) (10 * std::log10 ((s.side + 1e-12) / s.middle))) : -60.0f; };
+    if (channels < 2 || (! opens && juce::exactlyEqual (w.now, 0.0f) && juce::exactlyEqual (w.before, 0.0f) && juce::exactlyEqual (sideCutMix + cutAim, 0.0f)))
+    {
+        hazeRuns = false;
+        doing[(size_t) Module::wide] = channels > 1 && help.widthBefore >= 0 ? loud() : 0.0f;
+        return;
+    }
+    if (opens && ! hazeRuns)                                    // what is still in there belongs to another moment
+    {
+        for (auto& l : haze) std::fill (l.data.begin(), l.data.end(), 0.0f);
+        hazeCut.clear();
+        hazeCut.highPass (warpHz (rate, 200), 0.7071f);
+        hazeAge = 0;
+    }
+    hazeRuns = opens;
+    if (juce::exactlyEqual (sideCutMix, 0.0f)) sideCut.clear();
+    if (cutAim > 0) sideCutHz = juce::jmax (30.0f, to[cWideLow].now);
+    sideCut.highPass (warpHz (rate, sideCutHz), 0.7071f);
+    const bool cuts = cutAim > 0 || sideCutMix > 0;
+    const auto move = share (rate, 8), full = (float) (0.04 * rate);
+    for (int i = 0; i < n; ++i)
+    {
+        const auto a = (w.before + (w.now - w.before) * (float) (phase + i + 1) / (float) kStep) * 0.01f;
+        const auto was = 0.5f * (x[0][i] - x[1][i]);
+        auto side = a < 0 ? was * (1 + a) : was;
+        if (opens)                                              // the voice through three allpasses: every tone as loud as it was, at another moment
+        {
+            auto s = 0.5f * (x[0][i] + x[1][i]);
+            for (size_t k = 0; k < 3; ++k)
+            {
+                const float g = k < 2 ? 0.6f : 0.5f, late = haze[k].back (hazeLength[k]);
+                const auto in0 = s + g * late;
+                haze[k].push (in0);
+                s = late - g * in0;
+            }
+            hazeAge = juce::jmin (hazeAge + 1, 1 << 24);        // heard once the lines are full: what drops out of an empty one is a click
+            side += juce::jmax (0.0f, a) * ease ((float) hazeAge / full - 1) * hazeCut.next (s, 0);
+        }
+        if (cuts)
+        {
+            sideCutMix += move * (cutAim - sideCutMix);
+            if (std::abs (sideCutMix - cutAim) < 1e-4f) sideCutMix = cutAim;
+            side += sideCutMix * (sideCut.next (side, 0) - side);
+        }
+        x[0][i] += side - was;
+        x[1][i] -= side - was;
+    }
+    doing[(size_t) Module::wide] = loud();
 }
 
 //============================================================================== reverb and echo
@@ -739,7 +833,8 @@ juce::String controlText (Control c, float v)
     if (c == cRole) return v > 0.5f ? "The beat" : "The voice";
     if (isSwitch (c)) return v > 0.5f ? "On" : "Off";
     if (c == cEchoTime) return kEchoTimes[(size_t) juce::jlimit (0, 6, juce::roundToInt (v))];
-    if (c == cLowCut && v <= kNoCut + 0.5f) return "Off";
+    if ((c == cLowCut || c == cWideLow) && v <= kNoCut + 0.5f) return "Off";
+    if (c == cWidth) return (v >= 0.5f ? "+" : "") + juce::String (juce::roundToInt (v)) + "%";
     const juce::String unit (kControlInfo[(size_t) c].unit);
     if (unit == "Hz") return v >= 1000 ? juce::String (v / 1000, 1) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz";
     if (unit == "%")  return juce::String (juce::roundToInt (v)) + "%";
