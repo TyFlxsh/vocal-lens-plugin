@@ -48,6 +48,23 @@ bool calm()
    #endif
 }
 
+// The mark: the split image of an old camera's focusing screen.
+void paintName (juce::Graphics& g, float u)
+{
+    const juce::Point<float> c (43.0f * u, 26.0f * u);
+    const auto r = 10.0f * u;
+    g.setColour (colour::blue400);
+    g.drawEllipse (juce::Rectangle<float> (2 * r, 2 * r).withCentre (c), 1.5f * u);
+    g.setColour (colour::ink);
+    g.fillRect (juce::Rectangle<float> (c.x - r * 0.82f, c.y + 1.5f * u, r * 0.82f, 2.2f * u));
+    g.setColour (colour::blue300);
+    g.fillRect (juce::Rectangle<float> (c.x, c.y - 3.0f * u, r * 0.82f, 2.2f * u));
+
+    g.setColour (colour::ink);
+    g.setFont (font (15.0f * u, true));
+    g.drawText ("VocalLens", juce::Rectangle<float> (62.0f * u, 14.0f * u, 100.0f * u, 24.0f * u), juce::Justification::centredLeft, false);
+}
+
 //==============================================================================
 Text::Text (float s, bool b, Colour c, juce::Justification j) : size (s), bold (b), colour (c), place (j)
 {
@@ -156,12 +173,14 @@ float Button::textSize() const      { return (kind == Kind::main ? 15.0f : 14.0f
 
 int Button::widthFor() const
 {
+    if (getButtonText().isEmpty()) return roundToInt (34.0f * u);           // an icon alone
     const auto words = juce::GlyphArrangement::getStringWidth (font (textSize(), true), getButtonText());
     return roundToInt (std::ceil (words + (kind == Kind::quiet ? 20.0f : 36.0f) * u + (icon == Icon::none ? 0.0f : 20.0f * u)));
 }
 
 bool Button::fits() const
 {
+    if (shortens) return getWidth() - 2 * kRing >= roundToInt (60.0f * u);
     return kind == Kind::side ? getWidth() >= 150 && getHeight() >= 90 : getWidth() - 2 * kRing >= widthFor();
 }
 
@@ -226,16 +245,36 @@ void Button::paintButton (juce::Graphics& g, bool over, bool down)
         const auto f = font (textSize(), true);
         if (icon != Icon::none)
         {
+            const bool alone = getButtonText().isEmpty();
             const auto wide = juce::GlyphArrangement::getStringWidth (f, getButtonText()) + 20.0f * u;
             words = area.withSizeKeepingCentre (wide + 1.0f, area.getHeight());
-            const auto box = words.removeFromLeft (20.0f * u).withSizeKeepingCentre (12.0f * u, 12.0f * u).translated (-4.0f * u, 0);
+            const auto box = (alone ? area : words.removeFromLeft (20.0f * u).translated (-4.0f * u, 0)).withSizeKeepingCentre (12.0f * u, 12.0f * u);
+            const auto at = [&box] (float x, float y) { return box.getRelativePoint (x, y); };
             juce::Path p;
-            if (icon == Icon::play) p.addTriangle (box.getTopLeft(), box.getBottomLeft(), { box.getRight(), box.getCentreY() });
-            else                    p.addRoundedRectangle (box.reduced (0.5f * u), 1.5f * u);
+            if (icon == Icon::play)      p.addTriangle (box.getTopLeft(), box.getBottomLeft(), { box.getRight(), box.getCentreY() });
+            else if (icon == Icon::stop) p.addRoundedRectangle (box.reduced (0.5f * u), 1.5f * u);
+            else if (icon == Icon::warn)
+            {
+                p.addTriangle (at (0.5f, 0), at (1, 1), at (0, 1));
+                g.setColour (colour::warn);
+            }
+            else
+            {
+                juce::Path line;
+                if (icon == Icon::before || icon == Icon::after) { line.startNewSubPath (at (0.65f, 0.08f)); line.lineTo (at (0.25f, 0.5f)); line.lineTo (at (0.65f, 0.92f)); }
+                else                                                // an arrow that bends back
+                {
+                    line.startNewSubPath (at (0.32f, 0.0f)); line.lineTo (at (0.0f, 0.32f)); line.lineTo (at (0.32f, 0.64f));
+                    line.startNewSubPath (at (0.0f, 0.32f)); line.lineTo (at (0.66f, 0.32f)); line.cubicTo (at (1.1f, 0.32f), at (1.1f, 0.98f), at (0.66f, 0.98f)); line.lineTo (at (0.4f, 0.98f));
+                }
+                if (icon == Icon::redo || icon == Icon::after) line.applyTransform (juce::AffineTransform::scale (-1, 1, box.getCentreX(), 0));
+                juce::PathStrokeType (1.8f * u, juce::PathStrokeType::curved, juce::PathStrokeType::rounded).createStrokedPath (p, line);
+            }
             g.fillPath (p);
+            g.setColour (ink);
         }
         g.setFont (f);
-        g.drawText (getButtonText(), words, juce::Justification::centred, false);
+        g.drawText (getButtonText(), shortens ? words.reduced (8.0f * u, 0) : words, juce::Justification::centred, shortens);
     }
 
     ring.paint (g, *this, corner);

@@ -12,6 +12,8 @@ constexpr int    kPiece = 512;                                  // a block is wo
 constexpr float  kSoundHere = 0.001f;                           // -60 dBFS: under it the input counts as silent
 constexpr int    kLongAgo = 1 << 30;
 const std::array<float, kPiece> kNothing {};
+constexpr auto kOnTheBeat = "This copy sits on the beat. Do the ear check in the copy on your voice.";
+constexpr auto kBeforeFader = "The copy on the beat's track hears it before that track's fader, so the check would be wrong by that much. For the check, send the beat to the second input.";
 }
 
 struct VocalLensProcessor::Loader : juce::Thread
@@ -43,6 +45,7 @@ VocalLensProcessor::VocalLensProcessor()
 {
     addParameter (level = new juce::AudioParameterFloat ({ "level", 1 }, "Voice level", { -kMostGain, kMostGain }, 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB").withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1); })));
+    for (auto& w : helper->wires) if (wire == nullptr && ! w.taken.exchange (true)) wire = &w;
     helper->addTimeSliceClient (this);
 }
 
@@ -50,6 +53,7 @@ VocalLensProcessor::~VocalLensProcessor()
 {
     helper->removeTimeSliceClient (this);
     loader.reset();
+    if (wire != nullptr) wire->close();
 }
 
 bool VocalLensProcessor::isBusesLayoutSupported (const BusesLayout& l) const
@@ -63,21 +67,33 @@ bool VocalLensProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 double VocalLensProcessor::getTailLengthSeconds() const
 {
     // During a check there is sound without input. Without this, "Smart disable" in FL Studio may switch the plug-in off in the middle of it
-    return checking ? std::numeric_limits<double>::infinity() : 0.0;
+    return checking ? std::numeric_limits<double>::infinity() : Chain::tailSeconds (board.read());
 }
 
-void VocalLensProcessor::prepareToPlay (double sampleRate, int)
+void VocalLensProcessor::prepareToPlay (double sampleRate, int largestBlock)
 {
     const ScopedLock sl (lock);
     if (sampleRate > 0 && ! juce::exactlyEqual (rate.load(), sampleRate))
     {
         const auto twoSeconds = (int) (2 * sampleRate);
-        queue.setSize (4, twoSeconds + 1);
+        queue.setSize (6, twoSeconds + 1);
         fifo.setTotalSize (twoSeconds + 1);
         meter.prepare (sampleRate);
+        board.prepare (sampleRate);
+        chain.prepare (sampleRate);
         rate = sampleRate;                                      // a check at the old rate is stopped by useTimeSlice(), and is silent until then
     }
-    for (auto* r : { &voiceGain, &gate, &loopVoice, &loopBeat }) r->reset (rate.load(), kGlide);
+    chain.reset();
+    if (wire != nullptr) wire->open (rate.load());
+    others.reset();
+    others.lag = 2 * juce::jlimit (512, 16384, largestBlock);
+    late.setSize (4, others.lag + kPiece);
+    late.clear();
+    lateAt = sideSounds = 0;
+    sumVoice = sumSide = sumBoth = 0;
+    for (auto* r : { &voiceGain, &gate, &loopVoice, &loopBeat, &asBefore, &asChange }) r->reset (rate.load(), kGlide);
+    asBefore.setCurrentAndTargetValue (0.0f);
+    asChange.setCurrentAndTargetValue (0.0f);
     voiceGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (gainNow()));
     gate.setCurrentAndTargetValue (1.0f);
     loopVoice.setCurrentAndTargetValue (0.0f);
@@ -104,6 +120,9 @@ void VocalLensProcessor::process (juce::AudioBuffer<float>& buffer, bool bypasse
 
     const auto beats = juce::jmin (2, getChannelCountOfBus (true, 1), buffer.getNumChannels() - outs);      // 0 without a side-chain
     hearTransport (buffer, outs + juce::jmax (0, beats));
+    settings = board.read();
+    if (wasBypassed && ! bypassed) chain.reset();               // no old echo comes back
+    wasBypassed = bypassed;
 
     for (int start = 0; start < numSamples; start += kPiece)
     {
@@ -125,6 +144,7 @@ void VocalLensProcessor::hearTransport (const juce::AudioBuffer<float>& buffer, 
         {
             told = true;
             hostPlays = where->getIsPlaying();
+            if (const auto t = where->getBpm()) bpm = *t;
             if (const auto t = where->getTimeInSamples()) place = juce::jlimit (-(1LL << 40), 1LL << 40, (juce::int64) *t);
         }
     // A loop region or a click in the playlist: the song is not where the last block left it. Under 0.2 s it is a host that rounds, or that
@@ -143,13 +163,13 @@ void VocalLensProcessor::hearTransport (const juce::AudioBuffer<float>& buffer, 
     songRuns = pass;
 }
 
-void VocalLensProcessor::toMeters (const float* const* voice, const float* const* beat, int numSamples) noexcept
+void VocalLensProcessor::toMeters (const float* const* voice, const float* const* beat, const float* const* raw, int numSamples) noexcept
 {
     int start1, size1, start2, size2;
     fifo.prepareToWrite (numSamples, start1, size1, start2, size2);
     if (size1 + size2 < numSamples) return;                     // the helper is late: the meters miss a moment, the sound never does
-    const float* from[] { voice[0], voice[1], beat[0], beat[1] };
-    for (int c = 0; c < 4; ++c)
+    const float* from[] { voice[0], voice[1], beat[0], beat[1], raw[0], raw[1] };
+    for (int c = 0; c < 6; ++c)
     {
         const auto copy = [&] (int to, int first, int count)
         {
@@ -166,19 +186,83 @@ void VocalLensProcessor::toMeters (const float* const* voice, const float* const
     fifo.finishedWrite (numSamples);
 }
 
+// In a new project FL Studio sent the voice into the second input as well, where nobody had connected anything
+bool VocalLensProcessor::sideIsBeat (const float* const* voice, const float* const* side, int numSamples) noexcept
+{
+    const auto fades = std::exp (-numSamples / (0.3 * rate.load()));
+    sumVoice *= fades; sumSide *= fades; sumBoth *= fades;
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const double v = voice[0][i] + voice[1][i], s = side[0][i] + side[1][i];
+        sumVoice += v * v; sumSide += s * s; sumBoth += v * s;
+    }
+    if (! std::isfinite (sumVoice + sumSide + sumBoth)) sumVoice = sumSide = sumBoth = 0;
+    const bool beat = sumSide > 0.3 * rate.load() * 1e-7 && (sumVoice <= 0 || sumBoth * sumBoth < 0.998 * sumVoice * sumSide);
+    sideSounds = beat ? (int) (3 * rate.load()) : juce::jmax (0, sideSounds - numSamples);
+    return sideSounds > 0;
+}
+
+// The untouched voice, as loud as the result, or only what the chain changed. Never in an export: nobody may bounce the wrong one by accident.
+void VocalLensProcessor::listenAs (float* const* out, int outs, const float* const* raw, int numSamples) noexcept
+{
+    const auto how = isNonRealtime() || checking ? Hearing::result : board.hearing();
+    if (isNonRealtime()) { asBefore.setCurrentAndTargetValue (0.0f); asChange.setCurrentAndTargetValue (0.0f); }
+    asBefore.setTargetValue (how == Hearing::before ? 1.0f : 0.0f);
+    asChange.setTargetValue (how == Hearing::change ? 1.0f : 0.0f);
+    if (! asBefore.isSmoothing() && ! asChange.isSmoothing() && how == Hearing::result) return;
+    const auto match = chain.matchGain();
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const auto b = asBefore.getNextValue(), d = asChange.getNextValue();
+        for (int c = 0; c < outs; ++c) out[c][i] = (1 - b) * out[c][i] + (b * match - d) * raw[c][i];
+    }
+}
+
 void VocalLensProcessor::piece (float* const* out, int outs, const float* const* beat, int numSamples, bool bypassed) noexcept
 {
-    if (! isNonRealtime()) toMeters (out, beat, numSamples);     // an export runs many times faster: it does not need a picture, only the processor
+    std::array<std::array<float, kPiece>, 2> before;            // what came in: for the fault watch, and to compare with
+    for (size_t c = 0; c < 2; ++c) std::copy_n (out[c], numSamples, before[c].data());
+    const float* raw[] { before[0].data(), before[1].data() };
+    const bool onBeat = settings[cRole] > 0.5f;
+    const auto place = pass && ! bypassed ? songAt : kNowhere;
+
+    std::array<std::array<float, kPiece>, 2> heardByOthers;
+    float* const copies[] { heardByOthers[0].data(), heardByOthers[1].data() };
+    if (wire != nullptr && ! bypassed) wire->write (raw, numSamples, place, onBeat ? 1 : 0);
+    else if (wire != nullptr) wire->side = -1;
+    const bool any = others.read (helper->wires, wire, onBeat ? 0 : 1, rate.load(), place, copies, numSamples), cable = sideIsBeat (raw, beat, numSamples);
+    const auto* const* const cabled = beat;                       // what the second input says, for the ear check
+    if (any && ! cable) beat = copies;
+    byCopy = any && ! cable;
+
+    if (! bypassed) chain.process (out, outs, beat, numSamples, settings, bpm);
+
+    if (! isNonRealtime())                                      // an export runs many times faster: it does not need a picture, only the processor
+    {
+        const float* now[] { out[0], out[1], raw[0], raw[1] };
+        std::array<std::array<float, kPiece>, 4> then;
+        for (int i = 0; i < numSamples; ++i, lateAt = lateAt + 1 == late.getNumSamples() ? 0 : lateAt + 1)
+            for (int c = 0; c < 4; ++c)
+            {
+                late.setSample (c, lateAt, now[c][i]);
+                const auto from = lateAt - others.lag;
+                then[(size_t) c][(size_t) i] = late.getSample (c, from < 0 ? from + late.getNumSamples() : from);
+            }
+        if (any && ! cable) for (int c = 0; c < 4; ++c) now[c] = then[(size_t) c].data();
+        if (onBeat) toMeters (beat, now, beat, numSamples);     // here the voice is the other input
+        else        toMeters (now, beat, now + 2, numSamples);
+    }
 
     auto* const take = recording.look();
     const bool record = take != nullptr && pass && ! bypassed && ! isNonRealtime() && juce::exactlyEqual (take->sampleRate, rate.load());
     if (record)
     {
         if (! wasRecording || jumped) take->markCut (songAt, lastLength);
-        take->write (out, beat, numSamples);
+        take->write (out, cabled, numSamples);
     }
     wasRecording = record;
     jumped = false;
+    listenAs (out, outs, raw, numSamples);
     if (songAt != kNowhere) songAt += numSamples;
 
     const auto* next = sound.look();
@@ -256,6 +340,7 @@ int VocalLensProcessor::useTimeSlice()
     if (rate.load() <= 0) return 50;
 
     const bool songPlays = songRuns && ! bypassing && alive();  // not while the check plays: then the song stands still
+    const bool onBeat = board.value (cRole) > 0.5f;
     constexpr int most = 8192;
     int start1, size1, start2, size2;
     fifo.prepareToRead (most, start1, size1, start2, size2);
@@ -264,12 +349,14 @@ int VocalLensProcessor::useTimeSlice()
         {
             const float* voice[] { queue.getReadPointer (0, start), queue.getReadPointer (1, start) };
             const float* beat[]  { queue.getReadPointer (2, start), queue.getReadPointer (3, start) };
+            const float* raw[]   { queue.getReadPointer (4, start), queue.getReadPointer (5, start) };
             meter.add (voice, beat, size);
-            if (songPlays) faults.add (voice, beat, size, rate.load());
+            board.add (raw, beat, size);
+            if (songPlays && ! onBeat) faults.add (raw, beat, size, rate.load());
         }
     faults.tick (songPlays);
     fifo.finishedRead (size1 + size2);
-    if (size1 + size2 == 0 && sinceLastBlock() > 300)           // the host has stopped calling: the meters fall instead of standing still
+    if (size1 + size2 == 0 && lastBlock != 0 && sinceLastBlock() > 300)     // the host has stopped calling, and not: has never called. The meters fall instead of standing still
     {
         const float* nothing[] { kNothing.data(), kNothing.data() };
         for (auto left = (int) (rate.load() * sinceLast * 0.001); left > 0; left -= kPiece)
@@ -334,9 +421,14 @@ Live VocalLensProcessor::live()
     Live l;
     const ScopedLock sl (lock);
     l.gainDb = gainNow();
-    if (rate.load() > 0) meter.read (l, l.gainDb);
-    l.warnings = faults.warnings();
+    const bool onBeat = board.value (cRole) > 0.5f;             // there the level moves the beat, and the voice is only listened to
+    if (rate.load() > 0) meter.read (l, onBeat ? 0.0f : l.gainDb);
+    if (onBeat && l.overKnown) l.voiceOverBeatDb -= l.gainDb;
+    if (onBeat) { l.beatLufs += l.gainDb; for (auto& b : l.beat) b += l.gainDb; }
+    else l.warnings = faults.warnings();
     l.hostPlaying = songRuns && alive();
+    l.beatByCopy = byCopy && alive();
+    if (l.beatByCopy) l.overKnown = false;                      // before a fader that nobody here can see
     return l;
 }
 
@@ -380,7 +472,7 @@ Reference VocalLensProcessor::reference()
 {
     const ScopedLock sl (lock);
     auto r = song;
-    r.yourToneKnown = rate.load() > 0 && meter.yourTone (r.yourTone, gainNow());
+    r.yourToneKnown = rate.load() > 0 && meter.yourTone (r.yourTone, board.value (cRole) > 0.5f ? 0.0f : gainNow());
     return r;
 }
 
@@ -389,6 +481,8 @@ void VocalLensProcessor::startListening()
     const ScopedLock sl (lock);
     if (step != Step::live && step != Step::result) return;
     backToLive ({});
+    if (board.value (cRole) > 0.5f) { problem = kOnTheBeat; return; }
+    if (byCopy) { problem = kBeforeFader; return; }
     if (rate.load() <= 0) { problem = "Your DAW has not started this plug-in yet. Press play once and try again."; return; }
     try
     {
@@ -562,6 +656,7 @@ void VocalLensProcessor::clearReference()
 void VocalLensProcessor::windowClosed()
 {
     setPlaying (false);
+    board.hearAs (Hearing::result);                             // nobody would remember that the untouched voice was playing
 }
 
 //============================================================================== the project
@@ -570,8 +665,9 @@ void VocalLensProcessor::getStateInformation (juce::MemoryBlock& out)
     auto* o = new juce::DynamicObject();
     const juce::var state (o);
     o->setProperty ("format", "vocallens-plugin");
-    o->setProperty ("version", 1);
+    o->setProperty ("version", 2);
     o->setProperty ("voice_level_db", gainNow());
+    o->setProperty ("studio", board.toVar());
     o->setProperty ("window_width", windowWidth.load());
     o->setProperty ("window_height", windowHeight.load());
     {
@@ -595,8 +691,8 @@ void VocalLensProcessor::setStateInformation (const void* data, int size)
         return std::isfinite (x) ? juce::jlimit (low, high, x) : otherwise;
     };
     const auto gain = (float) number ("voice_level_db", -kMostGain, kMostGain, 0.0);
-    windowWidth  = (int) number ("window_width", 760, 2000, 1000);
-    windowHeight = (int) number ("window_height", 500, 1280, 640);
+    windowWidth  = (int) number ("window_width", 900, 2000, 1000);
+    windowHeight = (int) number ("window_height", 560, 1280, 640);
     {
         const ScopedLock sl (lock);
         backToLive ({});                                        // a check belongs to the mix that was there before
@@ -606,6 +702,7 @@ void VocalLensProcessor::setStateInformation (const void* data, int size)
         ++stateNumber;
         stateGain = gain;
     }
+    board.fromVar (state["studio"]);                          // a project from version 0.1 has none, and sounds as it did
     *level = gain;                                              // after the lock and the count: see useResult()
 }
 

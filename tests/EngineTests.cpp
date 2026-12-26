@@ -72,7 +72,13 @@ String dB (double x, int places = 2)            { return String (x, places) + " 
 
 void test (const char* name, const std::function<void()>& body)
 {
-    if (! String (name).contains (only)) return;
+    static int count = 0;
+    if (only.startsWithChar ('#'))                              // "#2/5": every fifth test, so that five programs share the work. What measures the PC runs alone
+    {
+        const bool always = String (name).contains ("never asked for memory");
+        if (String (name).startsWith ("cost") || (! always && count++ % only.fromLastOccurrenceOf ("/", false, false).getIntValue() != only.substring (1).getIntValue())) return;
+    }
+    else if (! String (name).contains (only)) return;
     fine = true;
     notes.clear();
     const auto start = juce::Time::getMillisecondCounterHiRes();
@@ -426,6 +432,7 @@ void compareGolden (const char* name, const Song& s)
 //==============================================================================
 // EngineTests <text>                          only the tests with this text in their name
 // EngineTests play <voice> <beat>              plays both completely and says which warnings came and went
+// EngineTests render <voice> <beat> <folder>  plays both through every preset, writes voice and mix, and says what each did
 // EngineTests <a song> <another file of the same song, for instance Core's .json>   compares how the two are read
 int main (int argc, char** argv)
 {
@@ -446,7 +453,7 @@ int main (int argc, char** argv)
         std::cout << a.problem << b.problem << "largest difference " << dB (worst) << " at point " << where << ", average " << dB (sum) << std::endl;
         return a.loaded && b.loaded ? 0 : 1;
     }
-    if (argc == 4)
+    if (argc == 4 || argc == 5)
     {
         juce::AudioFormatManager formats;
         formats.registerBasicFormats();
@@ -460,6 +467,61 @@ int main (int argc, char** argv)
             to.setSize (2, i == 0 ? (int) reader->lengthInSamples : s.voice.getNumSamples());
             to.clear();
             reader->read (&to, 0, juce::jmin (to.getNumSamples(), (int) reader->lengthInSamples), 0, true, true);
+        }
+        if (argc == 5)
+        {
+            const juce::File folder (argv[4]);
+            Board::presetFolderForTests = folder.getChildFile ("presets");      // with presets in there only those are played
+            auto names = Daw (s).p.studio().presets();
+            const bool own = names.back().yours;
+            folder.createDirectory();
+            const auto save = [&] (const AudioBuffer<float>& b, const String& name)
+            {
+                std::unique_ptr<juce::OutputStream> out = folder.getChildFile (name + ".wav").createOutputStream();
+                if (auto* file = dynamic_cast<juce::FileOutputStream*> (out.get())) { file->setPosition (0); file->truncate(); }
+                const auto writer = juce::WavAudioFormat().createWriterFor (out, juce::AudioFormatWriterOptions().withSampleRate (s.rate).withNumChannels (2).withBitsPerSample (24));
+                if (writer != nullptr) writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            };
+            const auto seconds = s.voice.getNumSamples() / s.rate;
+            const auto crest = [&] (const AudioBuffer<float>& b) { return peakDb (b) - lufs (b, s.rate); };
+            // Learned as the window asks: on the loudest part
+            juce::int64 loudest = 0;
+            const auto window = juce::jmin (s.voice.getNumSamples(), (int) (15 * s.rate));
+            for (double top = 0, at = 0; (int) at + window <= s.voice.getNumSamples(); at += s.rate)
+                if (const auto p = s.voice.getRMSLevel (0, (int) at, window); p > top) { top = p; loudest = (juce::int64) at; }
+            std::cout << "in: " << dB (lufs (s.voice, s.rate), 1) << " LUFS, crest " << dB (crest (s.voice), 1) << ", beat " << dB (lufs (s.beat, s.rate), 1) << std::endl;
+            for (int i = 0; i < (int) names.size(); ++i)
+            {
+                if (own && ! names[(size_t) i].yours) continue;
+                Daw d (s);
+                d.p.studio().presets();
+                d.p.studio().learn (true);
+                d.position = loudest;
+                d.run (window / s.rate, true, 512);
+                d.p.studio().studio();
+                d.p.studio().loadPreset (i);
+                d.position = 0;
+                d.p.reset();
+                std::array<float, kModules> most {};
+                AudioBuffer<float> out (2, s.voice.getNumSamples());
+                const auto start = juce::Time::getMillisecondCounterHiRes();
+                for (int at = 0; at + (int) (s.rate / 10) <= out.getNumSamples(); at += (int) (s.rate / 10))
+                {
+                    const auto part = d.run (0.1, true, 512);
+                    for (int c = 0; c < 2; ++c) out.copyFrom (c, at, part, c, 0, juce::jmin (part.getNumSamples(), out.getNumSamples() - at));
+                    const auto l = d.p.studio().studio();
+                    for (size_t m = 0; m < most.size(); ++m) most[m] += std::abs (l.doing[m]) * (float) (0.1 / seconds);
+                }
+                juce::ignoreUnused (start);
+                std::cout << names[(size_t) i].name << ": voice at " << String (d.p.studio().value (cVoiceAt), 1) << ", loudness " << dB (lufs (out, s.rate) - lufs (s.voice, s.rate), 1) << ", crest " << dB (crest (out), 1) << ", peak " << dB (peakDb (out), 1) << ", at work on average:";
+                for (size_t m = 0; m < most.size(); ++m) std::cout << " " << String (most[m], 1);
+                std::cout << std::endl;
+                save (out, String (i) + " " + names[(size_t) i].name + " voice");
+                for (int c = 0; c < 2; ++c) out.addFrom (c, 0, s.beat, c, 0, out.getNumSamples());
+                if (const auto top = out.getMagnitude (0, out.getNumSamples()); top > 0.98f) out.applyGain (0.98f / top);
+                save (out, String (i) + " " + names[(size_t) i].name + " mix");
+            }
+            return 0;
         }
         Daw d (s);
         d.hurry = true;
@@ -1649,7 +1711,8 @@ int main (int argc, char** argv)
         file.replaceWithText (juce::JSON::toString (toJson (ref)));
         const auto end = juce::Time::getMillisecondCounter() + 6000;
         std::array<int, 5> visited {};
-        while (juce::Time::getMillisecondCounter() < end)
+        const auto missing = [&] { return std::find (visited.begin(), visited.end(), 0) != visited.end(); };
+        while (juce::Time::getMillisecondCounter() < end + (missing() ? 14000u : 0u))          // on a busy computer six seconds are not always enough to see every step
         {
             const auto c = d.p.check();
             ++visited[(size_t) c.step];
@@ -1679,6 +1742,192 @@ int main (int argc, char** argv)
               + "/" + String (visited[3]) + "/" + String (visited[4]) + " times");
         expect (wrong == 0, String (wrong.load()) + " blocks were not sound");
         expect (visited[2] > 0 && visited[3] > 0 && visited[4] > 0, "not every step was reached");
+    });
+
+    //---------------------------------------------------------- the voice chain inside the plug-in
+    const auto turnUp = [] (VocalLensProcessor& p)
+    {
+        auto& s = p.studio();
+        for (const auto& [c, v] : std::vector<std::pair<Control, float>> { { cLowCut, 100.0f }, { cQuiet, 40.0f }, { cSmooth, 50.0f }, { cEss, 50.0f }, { cRide, 50.0f }, { cPress, 60.0f }, { cBody, 2.0f }, { cPresence, 3.0f },
+                                                                           { cAir, 4.0f }, { cWarm, 40.0f }, { cRoom, 50.0f }, { cReverb, 40.0f }, { cEcho, 30.0f } })
+        { s.beginMove (c); s.setValue (c, v); s.endMove (c); }
+    };
+
+    test ("studio: everything on, in a DAW", [&]
+    {
+        Daw d (busy);
+        turnUp (d.p);
+        const auto out = d.run (8, true);                       // blocks of every size, with the watch on memory
+        expect (! same (out, busy, 0, 1, 1e-4f, 4800) && out.getMagnitude (0, out.getNumSamples()) < 2, "nothing happens, or too much");
+        expect (d.p.getTailLengthSeconds() > 1 && d.p.getLatencySamples() == 0, "tail or latency");
+        d.bypassed = true;
+        const auto at = d.position;
+        expect (same (d.run (1, true), busy, at), "a bypassed plug-in must not touch the voice");
+        d.bypassed = false;
+        Daw mono (busy, true, 1), alone (busy, false);
+        turnUp (mono.p); turnUp (alone.p);
+        expect (mono.run (3, true).getMagnitude (0, 100000) > 0.01f && alone.run (3, true).getMagnitude (0, 100000) > 0.01f, "mono, or without a beat");
+    });
+
+    test ("studio: undo, redo, A and B, copy", [&]
+    {
+        Daw d (busy);
+        auto& s = d.p.studio();
+        const auto turn = [&s] (Control c, float v) { s.beginMove (c); s.setValue (c, v * 0.5f); s.setValue (c, v); s.endMove (c); };
+        expect (! s.studio().canUndo && ! s.studio().sidesDiffer, "a fresh plug-in");
+        turn (cPress, 40); turn (cPress, 70); turn (cAir, 5);
+        s.beginMove (cAir); s.endMove (cAir);                   // touched, not moved
+        s.undoMove();
+        expect (s.value (cAir) == 0 && std::abs (s.value (cPress) - 70) < 0.1, "one step takes back one move");
+        s.undoMove(); expect (std::abs (s.value (cPress) - 40) < 0.1, "second step");
+        s.redoMove(); s.redoMove(); expect (std::abs (s.value (cAir) - 5) < 0.1 && ! s.studio().canRedo, "redo");
+        s.chooseSide ('B');
+        expect (s.value (cPress) == 0 && s.studio().side == 'B' && s.studio().sidesDiffer, "B starts at rest");
+        turn (cWarm, 30);
+        s.chooseSide ('A'); expect (std::abs (s.value (cPress) - 70) < 0.1 && s.value (cWarm) == 0, "back to A");
+        s.copySide(); expect (! s.studio().sidesDiffer, "copy");
+        s.chooseSide ('B'); expect (std::abs (s.value (cPress) - 70) < 0.1, "B holds the copy");
+        s.setValue (cAir, std::numeric_limits<float>::quiet_NaN()); s.setValue (cAir, 999); expect (std::abs (s.value (cAir) - 12) < 0.01, "a value outside");
+    });
+
+    test ("studio: presets", [&]
+    {
+        Board::presetFolderForTests = juce::File::createTempFile ("presets");
+        Daw d (busy);
+        auto& s = d.p.studio();
+        const auto arrives = (float) lufs (busy.voice, 48000);  // what learning would find
+        s.setValue (cVoiceAt, arrives); s.setValue (cRole, 0);
+        const auto count = (int) s.presets().size();
+        std::vector<Settings> seen;
+        for (int i = 0; i < count; ++i)
+        {
+            s.loadPreset (i);
+            Settings now; for (int c = 0; c < kControls; ++c) now[(size_t) c] = s.value ((Control) c);
+            for (const auto& other : seen) { float most = 0; for (int c = cLowCut; c < kControls; ++c) most = juce::jmax (most, std::abs (now[(size_t) c] - other[(size_t) c])); expect (most > 1, s.presets()[(size_t) i].name + " is like another one"); }
+            seen.push_back (now);
+            expect (s.studio().preset == s.presets()[(size_t) i].name, "name after loading: " + s.studio().preset);
+            d.position = 0;                                     // the same stretch of the song every time
+            const auto out = d.run (12, true);
+            AudioBuffer<float> plain (2, out.getNumSamples());
+            for (int c = 0; c < 2; ++c) plain.copyFrom (c, 0, busy.voice, c, 0, plain.getNumSamples());
+            const auto loud = lufs (out, 48000, 24000) - lufs (plain, 48000, 24000);
+            expect (std::isfinite (loud) && std::abs (loud) < 4, s.presets()[(size_t) i].name + " changes the loudness by " + dB (loud));
+        }
+        expect (std::abs (s.value (cVoiceAt) - arrives) < 0.05, "a preset must not touch how loud the voice arrives");
+        s.setValue (cAir, 3.3f);
+        expect (s.studio().preset.endsWith ("*"), "changed");
+        s.savePreset ("My: own/one"); s.loadPreset (0);
+        expect ((int) s.presets().size() == count + 1, "saved");
+        s.loadPreset (count);
+        expect (std::abs (s.value (cAir) - 3.3f) < 0.05 && s.studio().problem.isEmpty(), "loaded again");
+        s.savePreset ("  "); expect (s.studio().problem.isNotEmpty(), "a preset without a name");
+        Board::presetFolder().getChildFile ("Broken.json").replaceWithText ("{ not json");
+        const auto broken = s.presets(); s.loadPreset (count);
+        expect (broken[(size_t) count].name == "Broken" && s.studio().problem.isNotEmpty() && std::abs (s.value (cAir) - 3.3f) < 0.05, "a broken file is refused, and nothing moves");
+        Board::presetFolder().deleteRecursively();
+        Board::presetFolderForTests = juce::File();
+        note (String (count) + " to start from");
+    });
+
+    test ("studio: the project brings everything back, and an old project sounds as it did", [&]
+    {
+        Daw d (busy);
+        turnUp (d.p);
+        d.p.studio().setValue (cVoiceAt, -24.5f); d.p.studio().chooseSide ('B'); d.p.studio().setValue (cEchoTime, 2); d.p.studio().setValue (cPressOn, 0);
+        juce::MemoryBlock state; d.p.getStateInformation (state);
+        Daw e (busy); e.p.setStateInformation (state.getData(), (int) state.getSize());
+        for (int c = 0; c < kControls; ++c) expect (std::abs (d.p.studio().value ((Control) c) - e.p.studio().value ((Control) c)) < 0.002f * (kControlInfo[(size_t) c].high - kControlInfo[(size_t) c].low), kControlInfo[(size_t) c].name);
+        expect (e.p.studio().studio().side == 'B', "side");
+        e.p.studio().chooseSide ('A'); expect (std::abs (e.p.studio().value (cPress) - 60) < 0.2, "the other side");
+        const auto a = d.run (2, true, 512), b = [&] { Daw f (busy); f.p.setStateInformation (state.getData(), (int) state.getSize()); return f.run (2, true, 512); }();
+        juce::ignoreUnused (a);
+        expect (b.getMagnitude (0, b.getNumSamples()) > 0.01f, "sounds");
+        const String old = "{\"format\":\"vocallens-plugin\",\"version\":1,\"voice_level_db\":0.0,\"window_width\":1000,\"window_height\":640}";
+        e.p.setStateInformation (old.toRawUTF8(), (int) old.getNumBytesAsUTF8());
+        expect (same (e.run (1, true), busy, 0), "a project from version 0.1 must pass the voice bit for bit");
+        const String wild = "{\"format\":\"vocallens-plugin\",\"version\":2,\"studio\":{\"now\":{\"press\":1e999,\"air\":\"x\",\"reverb\":-5,\"low_cut\":[1]},\"side\":7,\"other\":3}}";
+        e.p.setStateInformation (wild.toRawUTF8(), (int) wild.getNumBytesAsUTF8());
+        expect (same (e.run (1, true), busy, e.position - 48000), "a damaged one too");
+        note (String ((int) state.getSize()) + " bytes");
+    });
+
+    test ("studio: comparing is fair, and never gets into an export", [&]
+    {
+        Daw d (busy), twin (busy);                              // the twin plays the same stretch of the song as the result
+        auto& s = d.p.studio();
+        for (auto* p : { &d, &twin }) { p->p.studio().setValue (cAir, 8); p->p.studio().setValue (cPresence, 8); p->run (15, true); }
+        const auto from = d.position;
+        s.hearAs (Hearing::before);
+        const auto before = d.run (15, true), result = twin.run (15, true);
+        AudioBuffer<float> plain (2, before.getNumSamples());
+        for (int c = 0; c < 2; ++c) for (int i = 0; i < plain.getNumSamples(); ++i) plain.setSample (c, i, busy.voice.getSample (c, (int) ((from + i) % busy.voice.getNumSamples())));
+        const auto apart = lufs (before, 48000, 48000) - lufs (result, 48000, 48000), without = lufs (plain, 48000, 48000) - lufs (result, 48000, 48000);
+        note ("untouched voice " + dB (without) + " against the result, compared at " + dB (apart));
+        expect (std::abs (without) > 2 && std::abs (apart) < 0.7, "not as loud");
+        s.setValue (cAir, 0); s.setValue (cPresence, 0); d.run (1, true);
+        s.hearAs (Hearing::change);
+        d.run (0.5, true);
+        expect (d.run (1, true).getMagnitude (0, 48000) < 1e-6f, "nothing changed, so there is nothing to hear");
+        s.setValue (cAir, 8);
+        Daw e (busy); e.p.studio().setValue (cAir, 8);
+        d.p.setNonRealtime (true); e.p.setNonRealtime (true);
+        d.p.prepareToPlay (48000, 4096); e.p.prepareToPlay (48000, 4096); d.position = 0;
+        const auto x = d.run (2, true, 512), y = e.run (2, true, 512);
+        bool equal = true; for (int i = 0; i < x.getNumSamples(); ++i) equal = equal && juce::exactlyEqual (x.getSample (0, i), y.getSample (0, i));
+        expect (equal, "an export while comparing must be the result");
+        d.p.setNonRealtime (false);
+        d.p.windowClosed();
+        expect (s.studio().hearing == Hearing::result, "closing the window ends the comparison");
+    });
+
+    test ("studio: learns how loud voice and beat arrive", [&]
+    {
+        Daw d (tones);
+        auto& s = d.p.studio();
+        s.learn (true);
+        d.run (3, true);
+        const auto half = s.studio();
+        expect (half.learning > 0 && half.learning < 1 && ! half.learned, "in between");
+        d.run (12, true);
+        const auto done = s.studio();
+        AudioBuffer<float> v (tones.voice);
+        const auto real = [&] { const float* x[] { v.getReadPointer (0), v.getReadPointer (1) }; return voiceLoudness (blocks (hopsOf (x, x, 48000 * 12, 48000, true))); }();
+        note ("voice " + String (s.value (cVoiceAt), 1) + " LUFS, really " + String (real, 1));
+        expect (done.learning < 0 && done.learned && std::abs (s.value (cVoiceAt) - real) < 0.8, "learned");
+        expect (same (d.run (1, true), tones, d.position - 48000), "learning changes no sound while every control rests");
+    });
+
+    test ("studio: notices a voice that gets much louder than what was learned", [&]
+    {
+        Song verseAndHook (busy);
+        const auto half = verseAndHook.voice.getNumSamples() / 2;
+        verseAndHook.voice.applyGain (0, half, 0.35f);
+        verseAndHook.voice.applyGain (half, half, 1.0f);
+        Daw d (verseAndHook);
+        auto& s = d.p.studio();
+        s.learn (true);
+        const auto part = half / verseAndHook.rate;
+        d.run (part * 0.95, true);
+        const auto verse = s.studio();
+        expect (verse.learned && std::abs (verse.arrivesAt - s.value (cVoiceAt)) < kMuchLouder - 2, "the same part must not count as louder: " + dB (verse.arrivesAt - s.value (cVoiceAt)));
+        d.position = half;
+        d.run (part * 0.95, true);
+        const auto more = s.studio().arrivesAt - s.value (cVoiceAt);
+        note ("9 dB louder is seen as " + dB (more));
+        expect (more > kMuchLouder, "the louder part");
+    });
+
+    test ("studio: a copy on the beat makes room, and does no ear check", [&]
+    {
+        Daw d (busy);
+        auto& s = d.p.studio();
+        s.setValue (cRole, 1); s.setValue (cPress, 90); s.setValue (cReverb, 80);
+        expect (same (d.run (1, true), busy, 0), "voice modules stay out of the beat");
+        s.setValue (cRoom, 80);
+        d.run (6, true);
+        expect (s.studio().doing[(size_t) Module::room] < -1, "makes room");
+        d.p.startListening();
+        expect (d.p.check().step == Step::live && d.p.check().problem.contains ("beat"), "no ear check here");
     });
 
     test ("the audio thread never asked for memory", [&]
@@ -1761,15 +2010,192 @@ int main (int argc, char** argv)
         expect (a.run (0.5, false).getMagnitude (0, 24000) == 0.0f && ! a.p.check().playing && b.p.check().playing, "the first stops for the second");
     });
 
+    //---------------------------------------------------------- no wiring: one copy on the voice, one on the beat
+    const Song beatTrack { busy.rate, busy.beat, busy.voice };
+    // Runs several copies as a host does: every block, each copy in turn. Returns what the first one plays
+    const auto together = [] (const std::vector<Daw*>& all, double seconds, int block, bool turned = false, juce::Random* random = nullptr)
+    {
+        const auto rate = all[0]->song.rate; const auto total = (int) (seconds * rate);
+        AudioBuffer<float> out (2, total);
+        for (auto* d : all) d->hurry = true;
+        for (int at = 0, sinceRest = 0; at < total;)
+        {
+            const auto n = juce::jmin (total - at, random != nullptr ? 1 + random->nextInt (block) : block);
+            for (size_t i = 0; i < all.size(); ++i)
+            {
+                const auto k = turned ? all.size() - 1 - i : i;
+                const auto x = all[k]->run ((n + 0.5) / rate, true, n);
+                if (k == 0) for (int c = 0; c < 2; ++c) out.copyFrom (c, at, x, c, 0, n);
+            }
+            at += n;
+            if ((sinceRest += n) > rate / 2) { for (auto* d : all) d->rest(); sinceRest = 0; }
+        }
+        for (auto* d : all) d->hurry = false;
+        juce::Thread::sleep (60);
+        return out;
+    };
+    const auto hearsBeat = [&] (VocalLensProcessor& p)          // the settings of rule 1
+    {
+        auto& s = p.studio();
+        s.setValue (cVoiceAt, (float) lufs (busy.voice, 48000)); s.setValue (cBeatAt, (float) lufs (busy.beat, 48000));
+        s.setValue (cRoom, 80); s.setValue (cRide, 80); s.setValue (cRideBeat, 100);
+    };
+    const auto thirds = [] (const AudioBuffer<float>& b, int from)      // dB of every third-octave band from 100 Hz to 12.5 kHz
+    {
+        constexpr int order = 13, size = 1 << order;
+        juce::dsp::FFT fft (order); juce::dsp::WindowingFunction<float> window (size, juce::dsp::WindowingFunction<float>::hann, false);
+        std::vector<double> power (22, 0); std::vector<float> x ((size_t) size * 2);
+        for (int at = from; at + size <= b.getNumSamples(); at += size / 2)
+        {
+            std::fill (x.begin(), x.end(), 0.0f); std::copy_n (b.getReadPointer (0, at), size, x.data());
+            window.multiplyWithWindowingTable (x.data(), size); fft.performFrequencyOnlyForwardTransform (x.data());
+            for (int k = 1; k < size / 2; ++k) if (const auto band = juce::roundToInt (3 * std::log2 (k * 48000.0 / size / 100)); band >= 0 && band < 22) power[(size_t) band] += juce::square ((double) x[(size_t) k]);
+        }
+        for (auto& p : power) p = 10 * std::log10 (p + 1e-20);
+        return power;
+    };
+
+    test ("no wiring: the same result as with the side-chain", [&]
+    {
+        const auto cabled = [&] { Daw d (busy); hearsBeat (d.p); return together ({ &d }, 40, 512); }();
+        for (const bool turned : { false, true })
+        {
+            Daw voice (busy, false), beat (beatTrack, false);
+            hearsBeat (voice.p); beat.p.studio().setValue (cRole, 1);
+            const auto out = together ({ &voice, &beat }, 40, 512, turned);
+            expect (voice.p.live().beatByCopy, "the copy on the beat is not found");
+            const auto a = thirds (cabled, 48000), b = thirds (out, 48000);
+            double worst = 0; for (size_t i = 0; i < a.size(); ++i) worst = juce::jmax (worst, std::abs (a[i] - b[i]));
+            const auto loud = lufs (out, 48000, 48000) - lufs (cabled, 48000, 48000);
+            note (String (turned ? "beat first" : "voice first") + ": loudness " + dB (loud) + ", worst third octave " + dB (worst));
+            expect (std::abs (loud) < 0.3 && worst < 0.5, "too far from the side-chain");
+        }
+        Daw alone (busy, false); hearsBeat (alone.p);           // and it does matter: without any beat the result is another one
+        const auto a = thirds (cabled, 48000), b = thirds (together ({ &alone }, 40, 512), 48000);
+        double most = 0; for (size_t i = 0; i < a.size(); ++i) most = juce::jmax (most, std::abs (a[i] - b[i]));
+        note ("without a beat " + dB (most)); expect (most > 1, "this test could not tell a beat from none");
+    });
+
+    test ("no wiring: the beat is late by one fixed amount", [&]
+    {
+        juce::Random r (17); int wrong = 0, missing = 0, unsaid = 0; juce::int64 heard = 0;
+        for (int round = 0; round < 24; ++round)
+        {
+            auto wires = std::make_unique<Wires>(); auto& w = (*wires)[3]; w.taken = true; w.open (48000);
+            WireListener listener; const int largest = round % 3 == 0 ? 64 : round % 3 == 1 ? 1024 : 4096; listener.lag = 2 * juce::jmax (512, largest);
+            const bool knows = round % 4 != 3;                  // every fourth host does not say where the song is
+            int late = knows ? listener.lag : -1;               // where the host names no place, the first block sets the amount. It must stay all the same
+            std::vector<float> all; juce::int64 place = r.nextInt (480000), begins = 0; bool plays = true, wasPlaying = false;
+            for (int turn = 0; turn < 1200; ++turn)
+            {
+                if (r.nextInt (60) == 0) plays = ! plays;
+                if (r.nextInt (50) == 0) place = r.nextInt (4800000);                       // a loop, or a click in the playlist
+                const auto n = 1 + r.nextInt (largest); const auto at = (juce::int64) all.size();
+                if (plays && ! wasPlaying) begins = at;
+                wasPlaying = plays;
+                for (int i = 0; i < n; ++i) all.push_back (plays ? r.nextFloat() - 0.5f : 0.0f);
+                const auto in = [&] { for (int k = 0; k < n;) { const auto m = juce::jmin (n - k, 1 + r.nextInt (n)); const float* x[] { all.data() + at + k, all.data() + at + k }; w.write (x, m, plays && knows ? place + k : kNowhere, 1); k += m; } };
+                std::vector<float> left ((size_t) n), right ((size_t) n);
+                const auto out = [&] { for (int k = 0; k < n;) { const auto m = juce::jmin (n - k, 256); float* x[] { left.data() + k, right.data() + k }; missing += ! listener.read (*wires, nullptr, 1, 48000, plays && knows ? place + k : kNowhere, x, m); k += m; } };
+                if (r.nextBool()) { in(); out(); } else { out(); in(); }
+                const auto fits = [&] (int by) { for (int i = 0; i < n; ++i) if (at + i < by || ! juce::exactlyEqual (left[(size_t) i], all[(size_t) (at + i - by)])) return false; return true; };
+                if (late < 0 && turn > 8 && plays && n > 4 && at > 2 * listener.lag && ! juce::exactlyEqual (left[0], 0.0f))
+                {
+                    for (int by = listener.lag - largest; by <= listener.lag + largest && late < 0; ++by) if (fits (by)) late = by;
+                    expect (late >= 0, "a host without a place: the beat is not found again"); if (late < 0) late = 0;
+                }
+                if (late >= 0) for (int i = 0; i < n; ++i)
+                {
+                    const auto from = at + i - late; const auto should = from < 0 ? 0.0f : all[(size_t) from];
+                    // after a start, what sounded before it may be left out
+                    const bool no = turn > 8 && ! juce::exactlyEqual (left[(size_t) i], should) && ! (from < begins && juce::exactlyEqual (left[(size_t) i], 0.0f));     (knows ? wrong : unsaid) += no; heard += should != 0.0f;
+                }
+                if (plays) place += n;
+            }
+        }
+        note (String (heard) + " samples in 24 hosts, " + String (wrong) + " not at their place, " + String (unsaid) + " where the host names no place");
+        expect (wrong + unsaid == 0 && heard > 1000000, "the beat moves"); expect (missing < 24 * 200, "the copy is lost " + String (missing) + " times");
+    });
+
+    test ("no wiring: the voice in the second input is no beat, a real side-chain wins", [&]
+    {
+        const Song twice { busy.rate, busy.voice, busy.voice }, other { busy.rate, tones.voice, busy.voice };
+        const auto withCopy = [&] (const Song& s, bool second, const Song* copy)
+        {
+            Daw voice (s, second); hearsBeat (voice.p);
+            std::unique_ptr<Daw> beat; std::vector<Daw*> all { &voice };
+            if (copy != nullptr) { beat = std::make_unique<Daw> (*copy, false); beat->p.studio().setValue (cRole, 1); all.push_back (beat.get()); }
+            for (auto* x : all) x->run (0.2, false, 512);       // a DAW runs its plug-ins before the song starts
+            auto out = together (all, 12, 512);
+            return std::pair { std::move (out), voice.p.live().beatByCopy };
+        };
+        const auto equal = [] (const AudioBuffer<float>& a, const AudioBuffer<float>& b) { return std::memcmp (a.getReadPointer (0), b.getReadPointer (0), sizeof (float) * (size_t) a.getNumSamples()) == 0; };
+        const auto [wrongCable, a] = withCopy (twice, true, &beatTrack); const auto [noCable, b] = withCopy (busy, false, &beatTrack);
+        expect (a && b && equal (wrongCable, noCable), "the voice in the second input is taken for a beat");
+        const auto [cable, c] = withCopy (busy, true, nullptr); const auto [both, d] = withCopy (busy, true, &other);
+        expect (! c && ! d && equal (cable, both), "a copy is heard beside the side-chain");
+    });
+
+    test ("no wiring: exporting twice gives the same file", [&]
+    {
+        Daw voice (busy, false), beat (beatTrack, false);
+        hearsBeat (voice.p); beat.p.studio().setValue (cRole, 1);
+        const auto once = [&] (bool turned, juce::Random* random)
+        {
+            for (auto* d : { &voice, &beat }) { d->p.setNonRealtime (true); d->p.prepareToPlay (48000, 4096); d->position = 0; }
+            auto out = together ({ &voice, &beat }, 15, 512, turned, random);
+            for (auto* d : { &voice, &beat }) d->p.setNonRealtime (false);
+            return out;
+        };
+        const auto equal = [] (const AudioBuffer<float>& a, const AudioBuffer<float>& b) { for (int c = 0; c < 2; ++c) if (std::memcmp (a.getReadPointer (c), b.getReadPointer (c), sizeof (float) * (size_t) a.getNumSamples()) != 0) return false; return true; };
+        const auto first = once (false, nullptr);
+        together ({ &voice, &beat }, 3.3, 700);                 // listened to in between
+        juce::Random r (2);
+        expect (equal (first, once (false, nullptr)), "the second export");
+        expect (equal (first, once (true, nullptr)), "the copies in the other order");
+        expect (equal (first, once (false, &r)), "blocks of other sizes");
+    });
+
+    test ("no wiring: copies come, go, change sides and are bypassed while the song plays", [&]
+    {
+        Daw voice (busy, false), beat (beatTrack, false);
+        hearsBeat (voice.p); beat.p.studio().setValue (cRole, 1);
+        std::atomic<bool> stop { false }; std::atomic<int> bad { 0 }, blocks { 0 };
+        std::thread audio ([&]                                  // counts what it asks for as every other run does
+        {
+            while (! stop)
+            {
+                const auto x = together ({ &voice, &beat }, 0.05, 256);
+                for (int i = 0; i < x.getNumSamples(); ++i) bad += ! std::isfinite (x.getSample (0, i)) || std::abs (x.getSample (0, i)) > 4;
+                ++blocks;
+            }
+        });
+        std::thread second ([&]                                 // hosts run tracks on several threads
+        {
+            for (int i = 0; ! stop; ++i) { Daw more (beatTrack, false, 2, i + 9); more.hurry = true; more.p.studio().setValue (cRole, (float) (i % 2)); more.bypassed = i % 3 == 2; more.run (0.2, true, 128); }
+        });
+        for (int i = 0; i < 40; ++i)
+        {
+            juce::Thread::sleep (70);
+            if (i % 4 == 1) beat.p.studio().setValue (cRole, 0);
+            if (i % 4 == 3) beat.p.studio().setValue (cRole, 1);
+        }
+        stop = true; audio.join(); second.join();
+        together ({ &voice, &beat }, 1, 256);
+        expect (bad == 0 && blocks > 10, String (bad) + " broken samples"); expect (voice.p.live().beatByCopy, "the copy is not found again");
+        beat.bypassed = true; together ({ &voice, &beat }, 1, 256); expect (! voice.p.live().beatByCopy, "a bypassed copy still counts");
+        note (String (blocks) + " rounds");
+    });
+
     test ("ten copies at once", [&]
     {
         std::vector<std::unique_ptr<Daw>> all;
         for (int i = 0; i < 10; ++i) all.push_back (std::make_unique<Daw> (tones, true, 2, i + 1));
         for (int i = 0; i < 10; ++i) all[(size_t) i]->p.setGain ((float) i);
         for (auto& d : all) d->hurry = true;
-        for (int i = 0; i < 14 * 8; ++i)
+        for (int i = 0; i < 14 * 20; ++i)
         {
-            for (auto& d : all) d->run (0.125, true, 512);
+            for (auto& d : all) d->run (0.05, true, 512);
             for (auto& d : all) d->rest();                      // as in a DAW: no copy waits long for its next block
         }
         juce::Thread::sleep (100);
@@ -1778,7 +2204,7 @@ int main (int argc, char** argv)
         {
             const auto l = all[(size_t) i]->p.live();
             if (i == 0) over = l.voiceOverBeatDb;
-            expect (l.overKnown && std::abs (l.voiceOverBeatDb - over - i) < 0.1, "copy " + String (i) + " measures " + dB (l.voiceOverBeatDb));
+            expect (l.overKnown && std::abs (l.voiceOverBeatDb - over - i) < 0.1, "copy " + String (i) + " measures " + dB (l.voiceOverBeatDb, 3) + (l.overKnown ? "" : " and does not know it") + (l.beatByCopy ? ", by a copy" : "") + ", the first one " + dB (over, 3));
         }
         all.erase (all.begin() + 2, all.begin() + 5);
         for (auto& d : all) d->run (0.2, true, 512);

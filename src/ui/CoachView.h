@@ -16,6 +16,7 @@ public:
     explicit CoachView (vl::Coach&);
     ~CoachView() override;
 
+    float headerRoom = 170;                                 // design pixels at the top left that belong to the name and the tabs
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;

@@ -1,7 +1,7 @@
 #pragma once
 #if VL_WITH_WINDOW
 #include "PluginProcessor.h"
-#include "ui/CoachView.h"
+#include "ui/Window.h"
 
 class VocalLensEditor : public juce::AudioProcessorEditor,      // holds the window and remembers its size
                         private juce::Timer
@@ -15,7 +15,7 @@ private:
     void timerCallback() override;
 
     VocalLensProcessor& owner;
-    vl::CoachView view;
+    vl::Window view;
     bool ready = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VocalLensEditor)

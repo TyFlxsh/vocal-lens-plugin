@@ -2,10 +2,12 @@
 // The plug-in: passes the voice on, listens, and plays the ear check. Implements the contract in Coach.h.
 
 #include "Coach.h"
+#include "engine/Board.h"
 #include "engine/EarCheck.h"
 #include "engine/Faults.h"
 #include "engine/Lend.h"
 #include "engine/LiveMeter.h"
+#include "engine/Wire.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 
 struct Helper : juce::TimeSliceThread                           // one background thread for all copies of the plug-in in a project
@@ -14,6 +16,7 @@ struct Helper : juce::TimeSliceThread                           // one backgroun
     ~Helper() override                       { stopThread (-1); }
 
     std::atomic<const void*> plays { nullptr };                 // the copy whose check was started last
+    vl::Wires wires;                                            // what every copy hears, for the others
 };
 
 class VocalLensProcessor : public juce::AudioProcessor,
@@ -64,6 +67,7 @@ public:
     void loadReference (const juce::File&) override;
     void clearReference() override;
 
+    vl::Studio& studio()                                        { return board; }
     void windowClosed();                                        // the check pauses, because nobody could stop it any more
     std::atomic<int> windowWidth { 1000 }, windowHeight { 640 };
     juce::Random random;                                        // the tests give it a seed
@@ -76,8 +80,15 @@ private:
     void process (juce::AudioBuffer<float>&, bool bypassed) noexcept;
     void piece (float* const* out, int outs, const float* const* beat, int numSamples, bool bypassed) noexcept;
     void hearTransport (const juce::AudioBuffer<float>&, int channels) noexcept;
-    void toMeters (const float* const* voice, const float* const* beat, int numSamples) noexcept;
+    void toMeters (const float* const* voice, const float* const* beat, const float* const* raw, int numSamples) noexcept;
+    void listenAs (float* const* out, int outs, const float* const* raw, int numSamples) noexcept;
+    bool sideIsBeat (const float* const* voice, const float* const* side, int numSamples) noexcept;     // false: the second input is silent, or carries this very voice
 
+    vl::Chain chain;
+    vl::Settings settings = vl::neutral();
+    double bpm = 0;
+    bool wasBypassed = false;
+    juce::SmoothedValue<float> asBefore, asChange;              // how much of each is heard instead of the result
     juce::SmoothedValue<float> voiceGain, gate, loopVoice, loopBeat;   // gate: the voice as it comes in, 0 while the check plays
     const vl::Sound* playing = nullptr;
     int  position = 0, silentFor = 0;
@@ -85,13 +96,19 @@ private:
     int  lastLength = 0;                                        // of the block before
     bool transportKnown = false, wasRecording = false, pass = false, jumped = false;
 
+    vl::Wire* wire = nullptr;                                   // ours. None: there are too many copies
+    vl::WireListener others;
+    juce::AudioBuffer<float> late;                              // voice and raw voice for the meters, as late as the other copies are heard
+    int  lateAt = 0, sideSounds = 0;                            // sideSounds: for so many samples more the second input counts as a beat
+    double sumVoice = 0, sumSide = 0, sumBoth = 0;
+
     // Between the threads, without locks
     std::atomic<double> rate { 0 };
-    std::atomic<bool> songRuns { false }, bypassSeen { false }, bypassing { false }, checking { false };
+    std::atomic<bool> songRuns { false }, bypassSeen { false }, bypassing { false }, checking { false }, byCopy { false };      // byCopy: the other side is heard through its own copy, not through the second input
     std::atomic<juce::uint32> lastBlock { 0 };
     std::array<std::atomic<int>, 2> heard {};                   // samples of A and B that really sounded
     juce::AbstractFifo fifo { 1 };
-    juce::AudioBuffer<float> queue;                             // voice, then beat
+    juce::AudioBuffer<float> queue;                             // voice after the chain, beat, and the voice as it came in
     vl::Lend<vl::Recording> recording;
     vl::Lend<const vl::Sound> sound;
 
@@ -106,6 +123,7 @@ private:
 
     mutable juce::CriticalSection lock;
     juce::AudioParameterFloat* level;
+    vl::Board board { *this, chain };                           // after `level` in time as well: a host lists parameters in the order they were added
     vl::LiveMeter meter;
     vl::FaultWatch faults;
     juce::uint32 lastSlice = 0, playSince = 0;

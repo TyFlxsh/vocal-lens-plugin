@@ -59,6 +59,8 @@ Words sayLive (const Live& now, Missing missing, float shownOver, const std::arr
         return { "Your song plays, but no sound arrives here.", "VocalLens hears only what is sent to its mixer track. " + sendVoiceHere() };
     if (missing == Missing::voice)
         return { "The beat is here, your voice is not.", "If someone is singing now, send the voice here. " + sendVoiceHere() };
+    if (missing == Missing::beat && now.beatByCopy)
+        return { "The beat comes from the other VocalLens.", "It hears the beat before its fader. This page needs it after the fader, in three steps." };
     if (missing == Missing::beat)
         return { "Your voice is here, the beat is not.", "Three steps in FL Studio. Skip what you have done already." };
     if (! now.overKnown)

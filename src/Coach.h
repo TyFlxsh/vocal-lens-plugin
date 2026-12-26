@@ -29,6 +29,7 @@ struct Live                                 // what the plug-in hears now
     bool  hostPlaying = false;
     bool  voiceHeard  = false;              // something louder than -60 LUFS in the last 3 s
     bool  beatArrived = false;              // the side-chain is connected and carried sound in the last 3 s
+    bool  beatByCopy  = false;              // the beat comes from a copy of VocalLens on its track, before that track's fader
     bool  singing     = false;
     float voiceLufs   = kSilent;            // last 3 s
     float beatLufs    = kSilent;

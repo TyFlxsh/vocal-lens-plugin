@@ -15,6 +15,7 @@ inline constexpr std::array<Zone, 5> kZones {{ { "Bass",     "under 150 Hz",    
                                                { "Air",      "above 8 kHz",       8000.0f, kHighHz } }};
 
 float hzOf (int band);
+float bandOf (float hz);                                        // the other way round
 float zoneAverage (const Curve&, const Zone&);
 
 class Picture : public juce::Component, public Scaled
@@ -28,12 +29,13 @@ public:
     bool fits() const override;
     void paint (juce::Graphics&) override;
     void resized() override                                      { old = true; }
+    float base() const;                                          // where silence lies
+    bool named = true;                                           // writes "Your voice" on the line
     double lightMs = 0, stretchMs = 0, lineMs = 0;               // what the last drawing cost
 
 private:
     struct Light { float x, height, radius, strength; };
     struct Disc  { int left, top, right, bottom; size_t at; };   // where a light falls in the small picture, and its first pixel in discPixels
-    float base() const;                                          // where silence lies
     float yOf (float height) const                               { return base() - height * (base() - 8.0f * u); }
     float yOfTone (float db) const;
     juce::Rectangle<float> nameBox() const;

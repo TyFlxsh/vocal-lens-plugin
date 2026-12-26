@@ -17,6 +17,7 @@ namespace colour
 juce::Font font (float size, bool bold = false);
 juce::String utf8 (const char*);
 bool calm();                                                // Windows is set to show no animations
+void paintName (juce::Graphics&, float u);                  // mark and name, top left of every page
 inline bool pretendCalm = false;                            // for the test
 
 // What the window scales, and what the snapshot test asks: is anything cut off?
@@ -62,7 +63,7 @@ class Button : public juce::Button, public Scaled
 {
 public:
     enum class Kind { main, plain, quiet, side };
-    enum class Icon { none, play, stop };
+    enum class Icon { none, play, stop, undo, redo, before, after, warn };
 
     Button (const juce::String& text, Kind);
     void place (juce::Rectangle<int> visible)  { setBounds (visible.expanded (kRing)); }
@@ -70,6 +71,7 @@ public:
     void setIcon (Icon);
     bool setNote (const juce::String&);                     // side: the line under the letter
     int  widthFor() const;
+    void mayShorten()                          { shortens = true; }          // names people give may be longer than the button
     bool fits() const override;
     bool keyPressed (const juce::KeyPress&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -81,6 +83,7 @@ private:
     Kind kind;
     Icon icon = Icon::none;
     juce::String note;
+    bool shortens = false;
     Ring ring;
 };
 

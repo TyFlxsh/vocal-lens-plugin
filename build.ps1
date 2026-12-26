@@ -26,8 +26,13 @@ $what = if ($Target -eq 'all') { @() } else { @('--target', $Target) }
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if ($Target -ne 'all') { exit 0 }
 
-$tests = "$BuildDir\EngineTests_artefacts\Release\EngineTests.exe"
-if (Test-Path $tests) { & $tests; if ($LASTEXITCODE) { Write-Host 'ENGINE TESTS FAILED'; exit 1 } }
+foreach ($name in 'ChainTests', 'EngineTests') {
+    $tests = "$BuildDir\${name}_artefacts\Release\$name.exe"
+    & "$PSScriptRoot\tests\run_parallel.ps1" -Exe $tests
+    if ($LASTEXITCODE) { Write-Host "$name FAILED"; exit 1 }
+    & $tests cost                                  # alone: it measures this PC
+    if ($LASTEXITCODE) { Write-Host "$name FAILED"; exit 1 }
+}
 
 $plugin = "$BuildDir\VocalLens_artefacts\Release\VST3\VocalLens.vst3"
 & "$Tools\pluginval\pluginval.exe" --strictness-level 10 --validate-in-process --validate $plugin | Out-File "$BuildDir\pluginval.log" -Encoding utf8

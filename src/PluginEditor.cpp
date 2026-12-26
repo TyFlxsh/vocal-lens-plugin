@@ -8,13 +8,13 @@
  #include <windows.h>
 #endif
 
-VocalLensEditor::VocalLensEditor (VocalLensProcessor& p) : AudioProcessorEditor (p), owner (p), view (p)
+VocalLensEditor::VocalLensEditor (VocalLensProcessor& p) : AudioProcessorEditor (p), owner (p), view (p, p.studio())
 {
     addAndMakeVisible (view);
     setResizable (true, true);
-    setResizeLimits (760, 500, 2000, 1280);
+    setResizeLimits (900, 560, 2000, 1280);
     ready = true;                                               // the sizes set up to here are not the user's
-    setSize (owner.windowWidth, owner.windowHeight);
+    setSize (juce::jmax (900, owner.windowWidth.load()), juce::jmax (560, owner.windowHeight.load()));
     startTimerHz (4);
 }
 

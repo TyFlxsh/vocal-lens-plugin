@@ -156,13 +156,14 @@ void CoachView::update()
 
 void CoachView::watch (float seconds)
 {
+    const bool cable = live.beatArrived && ! live.beatByCopy;   // this page is about levels, and the other copy hears the beat before its fader
     voiceSeen = voiceSeen || live.voiceHeard;
-    beatSeen  = beatSeen  || live.beatArrived;
+    beatSeen  = beatSeen  || cable;
     if (live.beatArrived && ! voiceSeen) voiceWait += seconds;
     if (live.voiceHeard  && ! beatSeen)  beatWait  += seconds;
 
     // Someone may take the beat's cable out later. A quiet bridge is shorter than this.
-    beatGone = live.hostPlaying && live.voiceHeard && ! live.beatArrived ? beatGone + seconds : 0.0f;
+    beatGone = live.hostPlaying && live.voiceHeard && ! cable ? beatGone + seconds : 0.0f;
     if (beatGone > 20.0f) { beatSeen = false; beatWait = 9; }
 
     const bool silence = ! live.voiceHeard && ! live.beatArrived;
@@ -384,19 +385,7 @@ void CoachView::paint (juce::Graphics& g)
 {
     g.fillAll (colour::dark);
 
-    // The mark: the split image of an old camera's focusing screen.
-    const juce::Point<float> c (43.0f * u, 26.0f * u);
-    const auto r = 10.0f * u;
-    g.setColour (colour::blue400);
-    g.drawEllipse (juce::Rectangle<float> (2 * r, 2 * r).withCentre (c), 1.5f * u);
-    g.setColour (colour::ink);
-    g.fillRect (juce::Rectangle<float> (c.x - r * 0.82f, c.y + 1.5f * u, r * 0.82f, 2.2f * u));
-    g.setColour (colour::blue300);
-    g.fillRect (juce::Rectangle<float> (c.x, c.y - 3.0f * u, r * 0.82f, 2.2f * u));
-
-    g.setColour (colour::ink);
-    g.setFont (font (15.0f * u, true));
-    g.drawText ("VocalLens", juce::Rectangle<float> (62.0f * u, 14.0f * u, 100.0f * u, 24.0f * u), Justification::centredLeft, false);
+    paintName (g, u);
 
     if (help[0].isVisible())
     {
@@ -444,7 +433,7 @@ void CoachView::resized()
     const int inset = px (10);                              // a quiet button has no edge, so its text is what lines up
 
     // Top: name on the left, the way out or the reference on the right.
-    auto header = area.removeFromTop (px (52)).withTrimmedRight (margin - inset).withTrimmedLeft (px (170));
+    auto header = area.removeFromTop (px (52)).withTrimmedRight (margin - inset).withTrimmedLeft (px (headerRoom));
     const auto right = [&] (Button& b, juce::Rectangle<int>& row, int height)
     {
         if (b.isVisible())

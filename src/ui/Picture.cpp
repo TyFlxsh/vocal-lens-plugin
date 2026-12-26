@@ -31,7 +31,6 @@ namespace
         return b + 0.5f * f * (d - a + f * (2.0f * a - 5.0f * b + 4.0f * d - e + f * (3.0f * (b - d) + e - a)));
     }
 
-    float bandOf (float hz)      { return (float) (kBands - 1) * std::log (hz / kLowHz) / std::log (kHighHz / kLowHz); }
 
     // Brightness to colour, all in one hue: dark, deep cobalt, cobalt, pale blue, almost white where lights lie over each other.
     struct Palette
@@ -59,6 +58,8 @@ namespace
 }
 
 float hzOf (int band)            { return kLowHz * std::pow (kHighHz / kLowHz, (float) band / (float) (kBands - 1)); }
+
+float bandOf (float hz)          { return (float) (kBands - 1) * std::log (hz / kLowHz) / std::log (kHighHz / kLowHz); }
 
 float zoneAverage (const Curve& c, const Zone& z)
 {
@@ -436,7 +437,7 @@ void Picture::paint (juce::Graphics& g)
 
     if (show == Show::tone)
         paintTone (g);
-    else if (topKnown && voiceAlpha > 0.4f)
+    else if (named && topKnown && voiceAlpha > 0.4f)
     {
         g.setColour (colour::ink.withAlpha (juce::jmin (1.0f, voiceAlpha * 1.4f)));
         g.setFont (font (14.0f * u, true));

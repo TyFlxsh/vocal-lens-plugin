@@ -1,8 +1,8 @@
 // Draws every state of the window to PNG with a made-up Coach, and uses the window like a person would: mouse only, then keys only.
-//   Snapshots.exe <output folder> [only the states whose name contains this]
+//   Snapshots.exe <output folder> [only the states and parts whose name contains this]
 // Exit code 0 only if nothing is cut off, nothing overlaps, every control does what it says, and the ear check gives nothing away.
 
-#include "ui/CoachView.h"
+#include "ui/Window.h"
 #include <iostream>
 
 #define WIN32_LEAN_AND_MEAN
@@ -118,6 +118,39 @@ struct MadeUpCoach : Coach
     bool heard[2] {};
 };
 
+struct MadeUpStudio : Studio
+{
+    Settings s = neutral();
+    StudioLive l;
+    juce::StringArray log;
+    int open = 0;                                           // moves begun and not ended
+    std::vector<PresetInfo> list { { "Untouched", "Everything at rest.", false }, { "Tidy take", "Rumble and room held back.", false }, { "Mine", "Yours", true } };
+
+    StudioLive studio() override                    { return l; }
+    float value (Control c) const override          { return s[(size_t) c]; }
+    void beginMove (Control c) override             { ++open; log.add (juce::String ("begin ") + kControlInfo[(size_t) c].id); }
+    void setValue (Control c, float v) override     { expect (open == 1, "a value moves outside a move"); s[(size_t) c] = v; }
+    void endMove (Control c) override               { --open; log.add (juce::String ("end ") + kControlInfo[(size_t) c].id); l.canUndo = true; }
+    void hearAs (Hearing h) override                { l.hearing = h; }
+    void learn (bool start) override                { l.learning = start ? 0.4f : -1.0f; }
+    void undoMove() override                        { log.add ("undo"); l.canRedo = true; }
+    void redoMove() override                        { log.add ("redo"); }
+    void chooseSide (char c) override               { l.side = c; }
+    void copySide() override                        { log.add ("copy"); l.sidesDiffer = false; }
+    std::vector<PresetInfo> presets() override      { return list; }
+    void loadPreset (int i) override                { l.preset = list[(size_t) i].name; log.add ("preset " + juce::String (i)); }
+    void savePreset (const juce::String& n) override { log.add ("save " + n); }
+
+    void working()
+    {
+        for (const auto& [c, v] : std::vector<std::pair<Control, float>> { { cLowCut, 95.0f }, { cSmooth, 40.0f }, { cEss, 45.0f }, { cRide, 35.0f }, { cPress, 55.0f }, { cPresence, 2.5f }, { cAir, 4.0f }, { cBody, -2.0f }, { cWarm, 25.0f }, { cRoom, 45.0f }, { cReverb, 30.0f }, { cEcho, 20.0f } }) s[(size_t) c] = v;
+        l.learned = l.canUndo = l.canRedo = l.sidesDiffer = l.matchKnown = true;
+        l.matchDb = 2.3f; l.preset = "Melodic and wide *";
+        l.doing = { 0, -3.4f, -5, 2.6f, -4.2f, 0, -22, 3.8f, -19 };
+        for (int i = 0; i < kShapeBands; ++i) l.shape[(size_t) i] = MadeUpCoach::hump (shapeHz (i), 2100, 4, 0.7f) - MadeUpCoach::hump (shapeHz (i), 3300, 5, 0.12f) - MadeUpCoach::hump (shapeHz (i), 820, 3.4f, 0.12f) - MadeUpCoach::hump (shapeHz (i), 420, 1.6f, 0.8f);
+    }
+};
+
 //==============================================================================
 // Stands in for the window FL Studio gives us: real mouse and key events, no window on the screen, no focus taken from anyone.
 struct NoWindow : juce::ComponentPeer
@@ -159,21 +192,25 @@ struct NoWindow : juce::ComponentPeer
 
 struct Host : juce::Component
 {
-    explicit Host (MadeUpCoach& c) : coach (c), view (c)
+    explicit Host (MadeUpCoach& c, bool studioPage = false) : coach (c), window (c, studio), view (studioPage ? *window.getChildComponent (1) : *window.getChildComponent (0))
     {
-        addAndMakeVisible (view);
-        setSize (view.getWidth(), view.getHeight());
+        window.show (studioPage ? Window::Page::studio : Window::Page::check);
+        addAndMakeVisible (window);
+        setSize (window.getWidth(), window.getHeight());
         addToDesktop (0);                                   // first the window, then showing it: the order of JUCE's VST3 wrapper
         setVisible (true);
         peer().handleFocusGain();
     }
     ~Host() override { removeFromDesktop(); }
-    void resized() override { view.setBounds (getLocalBounds()); }
+    void resized() override { window.setBounds (getLocalBounds()); }
     juce::ComponentPeer* createNewPeer (const juce::DesktopWindowOptions&) override { return new NoWindow (*this, 0); }
     NoWindow& peer() { return *static_cast<NoWindow*> (getPeer()); }
 
     MadeUpCoach& coach;
-    CoachView view;
+    MadeUpStudio studio;
+    Window window;
+    juce::Component& view;                                  // the page under test
+    CoachView& check() { return dynamic_cast<CoachView&> (view); }
 };
 
 static void run (int milliseconds, bool awake = true)       // lets the window's own timer work, and on a busy PC waits until it has
@@ -195,6 +232,9 @@ static juce::Component* find (juce::Component& in, const juce::String& title)
     for (auto* child : in.getChildren())
         if (child->isVisible() && child->getTitle() == title)
             return child;
+    if (auto* window = dynamic_cast<Window*> (in.getParentComponent()))     // the tabs belong to both pages
+        for (auto* child : window->getChildren())
+            if (child->isVisible() && child->getTitle() == title && dynamic_cast<ui::Button*> (child) != nullptr) return child;
     return nullptr;
 }
 
@@ -204,12 +244,12 @@ static void mouse (Host& host, juce::Point<float> at, bool down)
                                   0.0f, 0.0f, juce::Time::currentTimeMillis());
 }
 
-static void click (Host& host, const juce::String& title)
+static void click (Host& host, const juce::String& title, bool corner = false)
 {
     auto* c = find (host.view, title);
     expect (c != nullptr, "no control called " + title);
     if (c == nullptr) return;
-    const auto at = c->getBounds().getCentre().toFloat();
+    const auto at = corner ? c->getBounds().getTopLeft().toFloat().translated (13, 14) : c->getBounds().getCentre().toFloat();
     mouse (host, at, false); mouse (host, at, true); mouse (host, at, false);
     mouse (host, { 2, 2 }, false);
     run (80);
@@ -219,7 +259,7 @@ static void key (Host& host, const juce::KeyPress& k)       { host.peer().handle
 
 static bool tabTo (Host& host, const juce::String& title)
 {
-    for (int i = 0; i < 25; ++i)
+    for (int i = 0; i < 80; ++i)
     {
         if (auto* f = juce::Component::getCurrentlyFocusedComponent(); f != nullptr && f->getTitle() == title)
             return true;
@@ -247,13 +287,16 @@ static bool alike (const juce::Image& a, const juce::Image& b, juce::Rectangle<i
 static void checkLayout (Host& host, const juce::String& where)
 {
     std::vector<juce::Component*> seen;
-    for (auto* child : host.view.getChildren())
+    auto all = host.view.getChildren();
+    for (auto* tab : host.window.getChildren()) if (dynamic_cast<ui::Button*> (tab) != nullptr) all.add (tab);
+    for (auto* child : all)
     {
         if (! child->isVisible() || child->getBounds().isEmpty()) continue;
         const auto name = where + ": " + child->getTitle();
         if (auto* s = dynamic_cast<ui::Scaled*> (child))
             expect (s->fits(), name + " is cut off");
         expect (host.view.getLocalBounds().contains (child->getBounds()), name + " leaves the window");
+        if (dynamic_cast<ui::ModuleCard*> (child) != nullptr || dynamic_cast<ui::ToneLine*> (child) != nullptr) continue;      // these lie under or over others on purpose
         if (dynamic_cast<ui::Picture*> (child) == nullptr)
             seen.push_back (child);
         else
@@ -281,6 +324,7 @@ static std::vector<State> allStates()
         { "02_no_sound",        [] (MadeUpCoach& c) { c.l.hostPlaying = true; }, {}, 4200 },
         { "02_no_voice",        [] (MadeUpCoach& c) { c.singing(); c.l.voiceHeard = c.l.singing = c.l.overKnown = false; }, {}, 9000 },
         { "03_no_beat",         [] (MadeUpCoach& c) { c.singing(); c.l.beatArrived = c.l.overKnown = false; }, {}, 4200 },
+        { "03_beat_by_copy",    [] (MadeUpCoach& c) { c.singing(); c.l.beatByCopy = true; c.l.overKnown = false; }, {}, 4200 },
         { "04_listening",       [] (MadeUpCoach& c) { c.singing(); c.l.overKnown = false; }, {} },
         { "05_live",            [] (MadeUpCoach& c) { c.singing(); }, {} },
         { "05_live_raw",        [] (MadeUpCoach& c) { c.singing(); for (auto& v : c.l.voice) v -= 14.0f; c.l.voiceOverBeatDb = -16.6f; }, {} },
@@ -305,13 +349,140 @@ static std::vector<State> allStates()
         { "21_result_kept_mix", [=] (MadeUpCoach& c) { Result r; r.changeDb = 9.8f; r.spreadDb = 3.5f; r.parts = { { 4.5f, 11.5f }, { 11.5f, 11.5f } }; r.forNow = 2; inResult (c, r); }, {} },
         { "22_result_in_use",   [=] (MadeUpCoach& c) { auto r = MadeUpCoach::steadyResult(); r.inUse = true; inResult (c, r); }, {} },
         { "23_result_same",     [=] (MadeUpCoach& c) { Result r; r.changeDb = 0.3f; r.spreadDb = 0.8f; r.steady = true; r.parts = { { -0.1f, 0.7f } }; inResult (c, r); }, {} },
-        { "24_drop",            [] (MadeUpCoach& c) { c.singing(); }, [] (Host& h) { h.view.fileDragEnter ({ "C:/x.wav" }, 5, 5); } },
+        { "24_drop",            [] (MadeUpCoach& c) { c.singing(); }, [] (Host& h) { h.check().fileDragEnter ({ "C:/x.wav" }, 5, 5); } },
         { "25_reference_busy",  [] (MadeUpCoach& c) { c.singing(); c.r.busy = true; }, {} },
         { "26_listen_no_beat",  [] (MadeUpCoach& c) { c.singing(); c.l.beatArrived = c.l.overKnown = false; c.c.step = Step::listen; }, {}, 4200 },
         { "27_listen_problem",  [] (MadeUpCoach& c) { c.singing(); c.c.step = Step::listen; c.c.sungSeconds = 16; c.c.problem = "The beat input carries the same sound as the voice. Click the gear icon, then Processing, and set the second input to the beat's track."; }, {} },
         { "28_set_problem",     [=] (MadeUpCoach& c) { inSet (c); c.c.problem = "Your DAW is not sending sound through this plug-in, so the part cannot be heard."; }, {} },
         { "29_silence",         [] (MadeUpCoach& c) { c.singing(); }, [] (Host& h) { silence (h); } },
     };
+}
+
+struct StudioState { juce::String name; std::function<void (MadeUpCoach&, MadeUpStudio&)> set; std::function<void (Host&)> then; };
+
+static std::vector<StudioState> studioStates()
+{
+    return {
+        { "40_studio_first",   [] (MadeUpCoach&, MadeUpStudio&) {}, {} },
+        { "41_studio_rest",    [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.l.learned = true; }, {} },
+        { "42_studio_working", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); }, {} },
+        { "43_studio_space",   [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.l.hearing = Hearing::before; }, [] (Host& h) { click (h, "Open Space", true); } },
+        { "44_studio_clean",   [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.l.learning = 0.6f; }, [] (Host& h) { click (h, "Open Clean", true); } },
+        { "45_studio_beat",    [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.s[cRole] = 1; }, [] (Host& h) { click (h, "Open Clean", true); } },
+        { "46_studio_warning", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); c.l.voicePeakDb = 1; s.s[cPressOn] = 0; c.l.warnings = { { Fault::clipping, 12, 0 }, { Fault::hum, 28, 50 } }; s.l.preset = juce::String::repeatedString ("A long name ", 5); }, {} },
+        { "47_studio_problem", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.l.problem = "The preset could not be saved in C:/Users/Somebody/Documents/VocalLens/Presets."; }, [] (Host& h) { click (h, "Open Tone", true); } },
+        { "55_studio_no_beat", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); c.l.beatArrived = c.l.overKnown = false; }, {} },
+        { "56_studio_beat_heard", [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.s[cRole] = 1; c.l.beatByCopy = true; }, {} },
+        { "49_studio_louder",  [] (MadeUpCoach& c, MadeUpStudio& s) { c.singing(); s.working(); s.l.arrivesAt = s.s[cVoiceAt] + 9; }, {} },
+    };
+}
+
+static void studioByHand (const juce::File& folder)
+{
+    MadeUpCoach coach; coach.singing();
+    Host host (coach, true);
+    auto& s = host.studio;
+    s.l.learned = true;
+    run (300);
+
+    // Every dial: drag moves it in one step, a double-click takes it home, a wheel and the keys move it too.
+    for (int c = cVoiceAt; c < kControls; ++c)
+    {
+        if (isSwitch (c)) continue;
+        const auto& info = kControlInfo[(size_t) c];
+        static const char* open[] { "Open Clean", "Open Smooth", "Open De-ess", "Open Ride", "Open Press", "Open Tone", "Open Warm", "Open Uncover", "Open Space" };
+        click (host, open[(int) info.module], true);
+        ui::Knob* dial = nullptr;
+        for (auto* child : host.view.getChildren()) if (auto* k = dynamic_cast<ui::Knob*> (child); k != nullptr && k->isVisible() && k->which == c) dial = k;
+        expect (dial != nullptr, juce::String ("no dial for ") + info.name);
+        if (dial == nullptr) continue;
+        const auto at = juce::Point<float> ((float) dial->getX() + 22, (float) dial->getBounds().getCentreY() - (dial->big ? 12.0f : 0.0f));
+        s.log.clear();
+        s.s[(size_t) c] = info.usual; run (60);
+        const auto up = info.usual < info.high ? -40.0f : 40.0f;
+        mouse (host, at, false); mouse (host, at, true); mouse (host, at.translated (0, up * 0.5f), true); mouse (host, at.translated (0, up), true); mouse (host, at.translated (0, up), false);
+        run (700);
+        expect (std::abs (s.s[(size_t) c] - info.usual) > 0.02f * (info.high - info.low), juce::String (info.name) + " does not follow a drag");
+        expect (s.open == 0 && s.log.size() == 2, juce::String (info.name) + ": one drag must be one step, not " + s.log.joinIntoString (", "));
+        dial->setValue (dial->rest, juce::dontSendNotification); s.s[(size_t) c] = info.usual;
+        dial->grabKeyboardFocus();
+        key (host, juce::KeyPress (info.usual < info.high ? juce::KeyPress::upKey : juce::KeyPress::downKey));
+        expect (std::abs (s.s[(size_t) c] - info.usual) > 0.001f, juce::String (info.name) + " does not follow the arrows");
+        key (host, juce::KeyPress (juce::KeyPress::homeKey));
+        expect (std::abs (s.s[(size_t) c] - info.usual) < 0.02f, juce::String (info.name) + " does not go home");
+        run (600);
+        expect (s.open == 0, juce::String (info.name) + " leaves a move open");
+    }
+
+    // The points on the line.
+    s.s = neutral(); run (100);
+    ui::ToneLine* line = nullptr;
+    for (auto* child : host.view.getChildren()) if (auto* l = dynamic_cast<ui::ToneLine*> (child)) line = l;
+    for (int p = 0; p < 4; ++p)
+    {
+        const auto from = line->placeOf (p) + line->getPosition().toFloat(), to = from + (p == 0 ? juce::Point<float> (140, 0) : juce::Point<float> (0, -40));
+        mouse (host, from, false); mouse (host, from, true); mouse (host, from + (to - from) * 0.5f, true); mouse (host, to, true); mouse (host, to, false); run (80);
+        const auto c = ui::ToneLine::points[(size_t) p];
+        expect (p == 0 ? s.s[(size_t) c] > 60 : s.s[(size_t) c] > 3, juce::String (kControlInfo[(size_t) c].name) + " cannot be dragged on the line: " + juce::String (s.s[(size_t) c]));
+        expect (s.open == 0, "the line leaves a move open");
+    }
+
+    click (host, "Press on", true);         expect (s.s[cPressOn] < 0.5f, "a module cannot be switched off");
+    click (host, "Press on", true);         expect (s.s[cPressOn] > 0.5f, "or on again");
+    click (host, "Undo");                   expect (s.log[s.log.size() - 1] == "undo", "undo");
+    click (host, "Redo");                   expect (s.log[s.log.size() - 1] == "redo", "redo");
+    click (host, "Settings B");             expect (s.l.side == 'B', "B");
+    s.l.sidesDiffer = true; run (80);
+    click (host, "Copy to A");              expect (s.log[s.log.size() - 1] == "copy", "copy");
+    click (host, "Hear the voice before");  expect (s.l.hearing == Hearing::before, "before");
+    click (host, "Hear only the change");   expect (s.l.hearing == Hearing::change, "change");
+    click (host, "Hear only the change");   expect (s.l.hearing == Hearing::result, "a second press goes back");
+    click (host, "Next preset");            expect (s.l.preset == "Tidy take", "next preset");
+    click (host, "Previous preset"); click (host, "Previous preset"); expect (s.l.preset == "Mine", "presets go round");
+    click (host, "Learn again");            expect (s.l.learning >= 0, "learn");
+    click (host, "Stop listening");         expect (s.l.learning < 0, "stop learning");
+    const auto saysLouder = [&] (float more)
+    {
+        s.l.arrivesAt = s.s[cVoiceAt] + more; host.view.grabKeyboardFocus(); mouse (host, { 4, 4 }, false); run (150);
+        for (auto* child : host.view.getChildren()) if (auto* t = dynamic_cast<ui::Text*> (child); t != nullptr && t->isVisible() && t->getTitle().contains ("dB louder than what VocalLens learned")) return true;
+        return false;
+    };
+    expect (saysLouder (9), "a voice 9 dB louder than learned: nothing says so");
+    expect (! saysLouder (3), "3 dB is ordinary singing, no hint");
+    s.l.arrivesAt = -100;
+    click (host, "Open Clean", true); click (host, "On the beat"); expect (s.s[cRole] > 0.5f, "on the beat");
+    run (100);
+    for (auto* child : host.view.getChildren()) if (auto* k = dynamic_cast<ui::Knob*> (child); k != nullptr && k->which == cPress) expect (! k->isEnabled(), "Press works on the beat");
+    click (host, "On the voice");           expect (s.s[cRole] < 0.5f, "on the voice");
+    coach.l.warnings = { { Fault::hum, 28, 50 } }; run (100);
+    click (host, "See: " + ui::sayWarning (coach.l.warnings[0]).headline);  expect (&host.window.shown() != &host.view, "a warning does not lead to its page");
+    host.window.show (Window::Page::studio); run (100);
+    click (host, "Check");                  expect (&host.window.shown() != &host.view, "no way to the other page");
+    coach.c.step = Step::listen; run (200);
+    expect (find (host.view, "Studio") == nullptr, "a running check can be left by the tab");
+    coach.c.step = Step::live; run (200);
+    click (host, "Studio");                 expect (&host.window.shown() == &host.view, "no way back");
+
+    host.window.grabKeyboardFocus();
+    for (const auto* title : { "Preset: Mine", "Undo", "Open Warm", "Warm", "Warm on", "Level", "Hear the result" }) host.view.grabKeyboardFocus(), tabTo (host, title);
+    if (tabTo (host, "Press"))
+    {
+        run (300);
+        const auto file = folder.getChildFile ("48_studio_focus.png"); file.deleteFile();
+        juce::FileOutputStream out (file); juce::PNGImageFormat().writeImageToStream (picture (host.window), out);
+    }
+    std::cout << "studio by hand: done" << std::endl;
+}
+
+static void studioRests()
+{
+    MadeUpCoach coach; coach.singing();
+    Host host (coach, true);
+    host.studio.working();
+    run (4000);
+    host.peer().dirty.clear();
+    run (1000);
+    expect (host.peer().dirty.isEmpty(), "Studio draws although nothing changes: " + host.peer().dirty.getBounds().toString());
 }
 
 //==============================================================================
@@ -362,8 +533,8 @@ static void mouseOnly()
     click (host, "Keep my mix");                expect (coach.c.step == Step::live && coach.log[coach.log.size() - 2] == "take off", "keep my mix does not keep it");
 
     const juce::StringArray song ("C:/somewhere/Finished song.mp3"), text ("C:/somewhere/notes.txt");
-    expect (host.view.isInterestedInFileDrag (song) && ! host.view.isInterestedInFileDrag (text), "the wrong files may be dropped");
-    host.view.filesDropped (song, 10, 10); run (80);
+    expect (host.check().isInterestedInFileDrag (song) && ! host.check().isInterestedInFileDrag (text), "the wrong files may be dropped");
+    host.check().filesDropped (song, 10, 10); run (80);
     expect (last() == "load Finished song.mp3", "a dropped song is not loaded");
     click (host, "Reference"); click (host, "Remove");      expect (last() == "clear" && find (host.view, "Add a reference") != nullptr, "remove does not remove");
     coach.l.warnings = { { Fault::hum, 28, 50 }, { Fault::voiceInBeat, 1, 0 } }; run (80);
@@ -606,22 +777,39 @@ int main (int argc, char* argv[])
             const auto at = "_" + juce::String (size.x) + "x" + juce::String (size.y);
             checkLayout (host, state.name + at);
             if (size != juce::Point<int> (1400, 500) && size != juce::Point<int> (760, 1280))
-                save (picture (host.view), state.name + at);
+                save (picture (host.window), state.name + at);
             if (state.name == "05_live" && size.x == 1000)
-                save (picture (host.view, 2.0f), state.name + at + "_at_2x");
+                save (picture (host.window, 2.0f), state.name + at + "_at_2x");
         }
     }
 
-    if (only.isEmpty())
+    for (const auto& state : studioStates())
     {
-        mouseOnly();
-        keysOnly (folder);
-        givesNothingAway();
-        namesTheRightPart();
-        restsWhenStill();
-        keepsCalm();
-        timing();
+        if (only.isNotEmpty() && ! state.name.contains (only)) continue;
+        MadeUpCoach coach;
+        Host host (coach, true);
+        state.set (coach, host.studio);
+        run (700);
+        if (state.then) { state.then (host); run (300); }
+        for (const auto size : { juce::Point<int> (1000, 640), juce::Point<int> (900, 560), juce::Point<int> (1600, 1000), juce::Point<int> (2000, 1280), juce::Point<int> (1400, 560), juce::Point<int> (900, 1280) })
+        {
+            host.setSize (size.x, size.y);
+            run (60);
+            const auto at = "_" + juce::String (size.x) + "x" + juce::String (size.y);
+            checkLayout (host, state.name + at);
+            if (size.x != 1400) save (picture (host.window), state.name + at);
+        }
     }
+
+    const auto part = [&only] (const char* n, const std::function<void()>& body) { if (only.isEmpty() || juce::String (n).contains (only)) body(); };
+    part ("studio by hand", [&] { studioByHand (folder); });
+    part ("studio rests",   [] { studioRests(); });
+    part ("mouse only",     [] { mouseOnly(); });
+    part ("keys only",      [&] { keysOnly (folder); });
+    part ("nothing away",   [] { givesNothingAway(); namesTheRightPart(); });
+    part ("rests",          [] { restsWhenStill(); });
+    part ("calm",           [] { keepsCalm(); });
+    part ("timing",         [] { timing(); });                    // on its own: it measures this PC
     std::cout << (failures == 0 ? juce::String ("window: all checks passed") : "window: " + juce::String (failures) + " checks FAILED") << std::endl;
     return failures == 0 ? 0 : 1;
 }
