@@ -21,6 +21,9 @@ namespace
     // The dial says the module's name to a screen reader, except where the module is wider than the control.
     juce::String titleOf (Control c)     { return c == cEssHz ? "De-ess from" : c == cEchoTime ? "Echo time" : c == cEchoRepeat ? "Echo repeats" : c == cReverbSize ? "Reverb size" : c == cSmoothFocus ? "Smooth focus" : c == cPressSpeed ? "Press speed" : c == cPressMix ? "Press blend" : kControlInfo[(size_t) c].name; }
 
+    // Under a small knob there is no room for whose frequency it is: the point on the graph wears a ring
+    juce::String labelOf (Control c)     { return c == cAirHz ? "Air from" : c == cBodyHz ? "Body at" : c == cPresenceHz ? "Presence at" : c == cCutSlope || shapeOf (bandOf (c)).steep == c ? "Steepness" : kControlInfo[(size_t) c].name; }
+
     juce::String minus (const juce::String& s)   { return s.replaceCharacter ('-', (juce::juce_wchar) 0x2212); }
     juce::String hertz (float hz)                { return hz >= 1000 ? juce::String (hz / 1000, 1) + " kHz" : juce::String (roundToInt (hz)) + " Hz"; }
     juce::String signedDb (float db)             { return (db >= 0 ? "+" : utf8 ("\xe2\x88\x92")) + juce::String (std::abs (db), 1) + " dB"; }
@@ -53,7 +56,7 @@ void Knob::begin (float low, float high, float middle)
     setTextBoxStyle (NoTextBox, false, 0, 0);
     juce::NormalisableRange<double> range (low, high);
     if (middle > low && middle < high) range.setSkewForCentre (middle);
-    if (which == cEchoTime) range.interval = 1;
+    if (which == cEchoTime || which == cCutSlope) range.interval = 1;
     setNormalisableRange (range);
     setMouseDragSensitivity (220);
     setVelocityModeParameters (1.0, 1, 0.0, true, juce::ModifierKeys::shiftModifier);        // Shift: fine
@@ -91,7 +94,7 @@ void Knob::focusLost (FocusChangeType)              { repaint(); }
 bool Knob::fits() const
 {
     auto* me = const_cast<Knob*> (this);
-    const auto wide = juce::jmax (juce::GlyphArrangement::getStringWidth (font (size (15), 700), me->shown()), which == kControls ? 0.0f : juce::GlyphArrangement::getStringWidth (font (size (15)), kControlInfo[(size_t) which].name));
+    const auto wide = juce::jmax (juce::GlyphArrangement::getStringWidth (font (size (15), 700), me->shown()), which == kControls ? 0.0f : juce::GlyphArrangement::getStringWidth (font (size (15)), labelOf (which)));
     return (float) getWidth() >= wide;
 }
 
@@ -161,7 +164,7 @@ void Knob::paint (juce::Graphics& g)
     const auto line = size (15) * 1.18f;
     const auto x = big ? c.x - way.x * off : c.x, y = big ? c.y - way.y * off : c.y + (37.0f + 21.0f) * u;
     g.setFont (font (size (15)));
-    centred (kControlInfo[(size_t) which].name, x, y - (big ? line * 0.5f : 0), line);
+    centred (labelOf (which), x, y - (big ? line * 0.5f : 0), line);
     g.setFont (font (size (15), 700));
     centred (shown(), x, y + (big ? line * 0.5f : line), line);
     ring.paint (g, *this, skin->ink);
@@ -202,18 +205,19 @@ ToneLine::ToneLine()                { setTitle ("Tone line"); setAccessible (fal
 
 juce::Point<float> ToneLine::placeOf (int p) const
 {
-    static constexpr float hz[] { 0, 220, 3500, 11000 };
     juce::Point<float> page;
     if (p == 0)      page = { juce::jmax (kLeft + 14, xOf (now[cLowCut])), yOf (now[cLowCut] > kNoCut + 0.5f ? -3.0f : 0.0f) };
     else if (p == 4) page = { xOf (now[cEssHz]), 346 };
-    else             page = { xOf (hz[p]), yOf (now[(size_t) points[(size_t) p]]) };
+    else             page = { xOf (now[shapeOf (points[(size_t) p]).hz]), yOf (now[(size_t) points[(size_t) p]]) };
     return page.transformedBy (place.onto) - getPosition().toFloat();
 }
 
 int ToneLine::pointAt (juce::Point<float> at) const
 {
-    for (int p = 0; p < (int) points.size(); ++p) if (shows (p) && placeOf (p).getDistanceFrom (at) < 20.0f * place.u) return p;
-    return -1;
+    int best = -1;
+    auto near_ = 20.0f * place.u;
+    for (int p = 0; p < (int) points.size(); ++p) if (const auto d = placeOf (p).getDistanceFrom (at); shows (p) && d < near_) { best = p; near_ = d; }
+    return best;
 }
 
 bool ToneLine::set (const Settings& s, int m)
@@ -225,31 +229,79 @@ bool ToneLine::set (const Settings& s, int m)
     return changed;
 }
 
-void ToneLine::mouseMove (const juce::MouseEvent& e)        { if (const auto p = pointAt (e.position); p != over) { over = p; setMouseCursor (p >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor); repaint(); } }
-void ToneLine::mouseDown (const juce::MouseEvent& e)        { held = pointAt (e.position); if (held >= 0) begin (points[(size_t) held]); }
+void ToneLine::mouseMove (const juce::MouseEvent& e)        { if (const auto p = pointAt (e.position); p != over) { over = p; if (p >= 0) touched = points[(size_t) p]; notches = 0; setMouseCursor (p >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor); repaint(); } }
+void ToneLine::mouseDown (const juce::MouseEvent& e)        
+{
+    held = pointAt (e.position);
+    if (held < 0) return;
+    touched = points[(size_t) held];
+    aim = place.back (placeOf (held) + getPosition().toFloat());
+    if (held > 0 && held < 4) aim.y = yOf (now[(size_t) touched]);
+    last = place.back (e.position + getPosition().toFloat());
+    pending = {};
+    wakeX = wakeY = false;
+    begin (touched);
+}
 void ToneLine::mouseUp (const juce::MouseEvent&)            { if (held >= 0) end (points[(size_t) held]); held = -1; repaint(); }
 void ToneLine::mouseDoubleClick (const juce::MouseEvent& e)
 {
     const auto p = pointAt (e.position);
     if (p < 0) return;
     const auto c = points[(size_t) p];
-    begin (c); move (c, kControlInfo[(size_t) c].usual); end (c);
+    const auto shape = shapeOf (c);
+    begin (c);
+    for (const auto k : { shape.steep, shape.hz, c }) if (k != kControls) turnTo (k, kControlInfo[(size_t) k].usual);
+    end (c);
+}
+
+void ToneLine::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    const auto p = held >= 0 ? held : pointAt (e.position);
+    if (p < 0 || shapeOf (points[(size_t) p]).steep == kControls) return;
+    const auto c = shapeOf (points[(size_t) p]).steep;
+    const auto& info = kControlInfo[(size_t) c];
+    const auto by = (std::abs (w.deltaX) > std::abs (w.deltaY) ? -w.deltaX : w.deltaY) * (w.isReversed ? -1.0f : 1.0f);
+    if (held < 0) { over = p; wheel (c); }
+    if (c != cCutSlope) return turnTo (c, juce::jlimit (info.low, info.high, now[(size_t) c] * std::exp (by * (e.mods.isShiftDown() ? 0.2f : 1.0f))));
+    notches += by;                                          // a touch pad sends many small ones
+    if (std::abs (notches) < 0.2f) return;
+    turnTo (c, juce::jlimit (info.low, info.high, std::round (now[(size_t) c]) + (notches > 0 ? 1.0f : -1.0f)));
+    notches = 0;
 }
 
 void ToneLine::mouseDrag (const juce::MouseEvent& e)
 {
     if (held < 0 || ! e.mouseWasDraggedSinceMouseDown()) return;
     const auto c = points[(size_t) held];
+    const bool both = held > 0 && held < 4;
     const auto page = place.back (e.position + getPosition().toFloat());
-    const auto hz = kLowHz * std::pow (kHighHz / kLowHz, (page.x - kLeft) / kWide);
-    if (c == cLowCut)     move (c, hz < kLowHz * 1.04f ? kNoCut : juce::jlimit (kNoCut, 300.0f, hz));
-    else if (c == cEssHz) move (c, juce::jlimit (3000.0f, 10000.0f, hz));
-    else                  move (c, juce::jlimit (-12.0f, 12.0f, (372 - page.y) / 9));
+    pending += (page - last) * (e.mods.isShiftDown() ? 0.2f : 1.0f);
+    last = page;
+    // Each direction wakes up on its own, so that a straight move changes one thing only
+    if (both) { wakeX = wakeX || std::abs (pending.x) > (wakeY ? 14.0f : 4.0f); wakeY = wakeY || std::abs (pending.y) > (wakeX ? 14.0f : 4.0f); }
+    if (wakeX || ! both)
+    {
+        aim.x += std::exchange (pending.x, 0.0f);
+        const auto hz = kLowHz * std::pow (kHighHz / kLowHz, (aim.x - kLeft) / kWide);
+        const auto k = c == cEssHz ? cEssHz : shapeOf (c).hz;
+        const auto& info = kControlInfo[(size_t) k];
+        turnTo (k, c == cLowCut && hz < kLowHz * 1.04f ? kNoCut : juce::jlimit (info.low, info.high, hz));
+    }
+    if (wakeY && ! juce::exactlyEqual (pending.y, 0.0f))
+    {
+        aim.y += std::exchange (pending.y, 0.0f);
+        turnTo (c, juce::jlimit (-12.0f, 12.0f, (kZero - aim.y) / kPerDb));
+    }
 }
 
 void ToneLine::paint (juce::Graphics& g)
 {
-    for (int p = 0; p < (int) points.size(); ++p)
+    std::array<int, points.size()> order;
+    std::iota (order.begin(), order.end(), 0);
+    const auto front = held >= 0 ? held : over;
+    std::stable_partition (order.begin(), order.end(), [front] (int p) { return p != front; });      // the one in the hand lies on top
+    std::vector<juce::Rectangle<float>> tags;
+    for (const auto p : order)
     {
         if (! shows (p)) continue;
         const auto at_ = placeOf (p);
@@ -257,14 +309,30 @@ void ToneLine::paint (juce::Graphics& g)
         const auto r = (p == held ? 17.0f : p == over ? 15.0f : 12.0f) * u;
         g.setColour (skin->ink);
         if (c == cEssHz) g.fillRect (juce::Rectangle<float>::leftTopRightBottom (at_.x - 1.5f * u, at_.y, at_.x + 1.5f * u, (float) getHeight()));
+        if (p > 0 && p < 4)                                  // a thread to the line, where the others pull it elsewhere
+        {
+            const auto on = place.box (0, yOf (toneDb (now, now[shapeOf (c).hz])), 1, 1).toFloat().getY() - (float) getY();
+            if (std::abs (on - at_.y) > r) g.drawLine (at_.x, at_.y, at_.x, on, 1.5f * u);
+            if (c == band)
+            {
+                const auto ring = juce::Rectangle<float> (2 * r, 2 * r).withCentre (at_).expanded (5.0f * u);
+                g.setColour (skin->paper()); g.fillEllipse (ring.expanded (2.5f * u));
+                g.setColour (skin->ink);     g.drawEllipse (ring, 2.5f * u);
+            }
+        }
         g.fillEllipse (juce::Rectangle<float> (2 * r, 2 * r).withCentre (at_));
         g.setColour (skin->paper());
         g.fillEllipse (juce::Rectangle<float> (2 * r, 2 * r).withCentre (at_).reduced (r * 0.48f));
 
-        const auto text = juce::String (kControlInfo[(size_t) c].name) + " " + minus (controlText (c, now[(size_t) c]));
+        auto text = juce::String (kControlInfo[(size_t) c].name) + " " + minus (controlText (c, now[(size_t) c]));
+        if (const auto shape = shapeOf (c); p == front && shape.steep != kControls)
+            for (const auto k : { shape.hz, shape.steep }) if (k != c) text << utf8 ("  \xc2\xb7  ") << controlText (k, now[(size_t) k]);
         const auto f = font (size (15), 700);
         const auto wide = juce::GlyphArrangement::getStringWidth (f, text) + 14.0f * u;
-        const auto tag = juce::Rectangle<float> (wide, 21.0f * u).withCentre ({ juce::jlimit (wide * 0.5f, (float) getWidth() - wide * 0.5f, at_.x), at_.y - 31.0f * u });
+        const auto up = at_.y > 52.0f * u ? -1.0f : 1.0f;      // under the point where the knobs are close
+        auto tag = juce::Rectangle<float> (wide, 21.0f * u).withCentre ({ juce::jlimit (wide * 0.5f, juce::jmax (wide * 0.5f, (float) getWidth() - wide * 0.5f), at_.x), at_.y + up * 31.0f * u });
+        for (int tries = 0; tries < 3 && std::any_of (tags.begin(), tags.end(), [&tag] (auto& t) { return t.intersects (tag); }); ++tries) tag.translate (0, (up < 0 && tag.getY() > 24.0f * u ? -24.0f : 24.0f) * u);
+        tags.push_back (tag);
         g.fillRect (tag);
         g.setColour (skin->ink);
         g.setFont (f);
@@ -317,7 +385,12 @@ StudioView::StudioView (Coach& c, Studio& st, Picker& p)
     }
 
     addAndMakeVisible (line);
-    line.begin = [this] (Control k) { close(); open (k); closeAt = 0; };
+    line.begin = [this] (Control k)
+    {
+        close(); take (k); open (k);
+        for (const auto other : { shapeOf (k).hz, shapeOf (k).steep }) if (other != kControls && other != k) { beside.push_back (other); studio.beginMove (other); }
+    };
+    line.wheel = [this] (Control k) { take (k); open (k); closeAt = juce::Time::getMillisecondCounter() + 500; };
     line.move  = [this] (Control k, float v) { studio.setValue (k, v); now(); };
     line.end   = [this] (Control) { close(); };
     readout = std::make_unique<Readout> (*this);
@@ -373,7 +446,7 @@ StudioView::StudioView (Coach& c, Studio& st, Picker& p)
     {
         auto* k = d.get();
         addChildComponent (*k);
-        k->onDragStart   = [this, k] { if (k->which != kControls) { close(); open (k->which); } closeAt = 0; };
+        k->onDragStart   = [this, k] { if (k->which != kControls) { close(); take (k->which); open (k->which); } closeAt = 0; };
         k->onDragEnd     = [this, k] { if (k->which != kControls) closeAt = juce::Time::getMillisecondCounter() + 500; };     // a wheel sends one of these for every notch
         k->onValueChange = [this, k] { moved (*k); };
         if (k->which != kControls) k->type = [this, k] { focus = k->which; typeValue (true); };
@@ -392,7 +465,8 @@ StudioView::StudioView (Coach& c, Studio& st, Picker& p)
     name.setTitle ("Name for these settings");
     name.onReturnKey = [this]
     {
-        studio.savePreset (name.getText());
+        const auto wanted = name.getText().trim();
+        if (! studio.savePreset (wanted, wanted == replaces)) { replaces = wanted; return; }        // the sentence below asks, and Enter answers
         nameSettings (false);
         list = studio.presets();
         for (int i = 0; i < (int) list.size(); ++i) if (list[(size_t) i].name == studio.studio().preset) presetAt = i;
@@ -433,7 +507,22 @@ void StudioView::open (Control c)
 void StudioView::close()
 {
     if (moving != kControls) studio.endMove (std::exchange (moving, kControls));
+    for (const auto k : std::exchange (beside, {})) studio.endMove (k);
     closeAt = 0;
+}
+void StudioView::take (Control c)
+{
+    const auto b = bandOf (c);
+    if (b == line.band || (b != cBody && b != cPresence && b != cAir)) return;
+    const auto was = shapeOf (std::exchange (line.band, b)), is = shapeOf (b);
+    for (const auto [from, to] : { std::pair { dialFor (was.hz), dialFor (is.hz) }, std::pair { dialFor (was.steep), dialFor (is.steep) } })
+    {
+        if (from->orb == nullptr) continue;                 // Tone is not on the page
+        to->orb = std::exchange (from->orb, nullptr);
+        to->setBounds (from->getBounds());
+        from->setVisible (false); to->setVisible (true);
+        if (! calm()) const_cast<Orb*> (to->orb)->push = 8;
+    }
 }
 void StudioView::set (Control c, float v)       { close(); studio.beginMove (c); studio.setValue (c, v); studio.endMove (c); }
 void StudioView::flip (int m)                   { const auto k = switchOf ((Module) m); set (k, studio.value (k) > 0.5f ? 0.0f : 1.0f); }
@@ -442,6 +531,7 @@ void StudioView::moved (Knob& k)
 {
     if (k.which == kControls) return coach.setGain ((float) k.getValue());
     const bool held = k.isMouseButtonDown() || readout->held == k.which;
+    take (k.which);
     open (k.which);
     closeAt = held ? 0 : juce::Time::getMillisecondCounter() + 500;
     focus = k.which;
@@ -453,8 +543,9 @@ std::vector<Control> StudioView::controls() const
 {
     if (onBeat) return { cRoom, cVoiceAt, cBeatAt };
     std::vector<Control> c { kMain[(size_t) chosen] };
-    for (const auto k : { cLowCut, cQuiet, cVoiceAt, cBeatAt, cSmoothFocus, cEssHz, cRideBeat, cPressSpeed, cPressMix, cBody, cAir, cWideLow, cReverbSize, cEcho, cEchoTime, cEchoRepeat, cDuck })
+    for (const auto k : { cLowCut, cCutSlope, cQuiet, cVoiceAt, cBeatAt, cSmoothFocus, cEssHz, cRideBeat, cPressSpeed, cPressMix, cBody, cAir, cWideLow, cReverbSize, cEcho, cEchoTime, cEchoRepeat, cDuck })
         if (k != c[0] && (int) kControlInfo[(size_t) k].module == chosen) c.push_back (k);
+    if (chosen == (int) Module::tone) { const auto shape = shapeOf (line.band); c.push_back (shape.hz); c.push_back (shape.steep); }
     return c;
 }
 
@@ -533,6 +624,7 @@ void StudioView::mouseDown (const juce::MouseEvent& e)
 void StudioView::nameSettings (bool start)
 {
     if (start == name.isVisible()) return;
+    replaces.clear();
     name.setVisible (start);
     preset.setVisible (! start);
     if (! start) return;
@@ -558,13 +650,14 @@ void StudioView::takeValue()
     const auto text = entry.getText().trim().replaceCharacter ((juce::juce_wchar) 0x2212, '-').replaceCharacter (',', '.');
     const auto c = focus;
     const auto& info = kControlInfo[(size_t) c];
-    auto v = text.getFloatValue();
+    auto v = (juce::String (info.unit) == "Q" ? text.retainCharacters ("0123456789.") : text).getFloatValue();
     bool known = text.containsAnyOf ("0123456789");
     if (c == cEchoTime)
     {
         known = false;
         for (size_t i = 0; i < kEchoTimes.size(); ++i) if (text.equalsIgnoreCase (kEchoTimes[i])) { v = (float) i; known = true; }
     }
+    else if (c == cCutSlope)                                                 v = std::round (v / 12) - 1;
     else if (text.equalsIgnoreCase ("off"))                                  { v = info.usual; known = true; }
     else if (juce::String (info.unit) == "Hz" && text.containsIgnoreCase ("k")) v *= 1000.0f;
     typeValue (false);
@@ -583,8 +676,12 @@ bool StudioView::keyPressed (const juce::KeyPress& key)
 //==============================================================================
 juce::String StudioView::words (const Live& heard, const StudioLive& st) const
 {
+    if (replaces.isNotEmpty()) return "You already have a preset called " + utf8 ("\xe2\x80\x9c") + replaces + utf8 ("\xe2\x80\x9d") + ". Press Enter again to replace it, or type another name.";
     if (st.problem.isNotEmpty()) return st.problem;
+    if (st.learning >= 1) return heard.hostPlaying ? "That is enough to work with. Let it play on into your loudest part and it gets better. It ends when the song stops." : "Learned. Stop listening, or play on.";
     if (st.learning >= 0) return heard.hostPlaying ? "Listening to you sing: " + juce::String (roundToInt (100 * st.learning)) + "%. The loudest part tells most." : "Play the loudest part of your song.";
+    if (const auto p = line.lit(); p != kControls && p != cEssHz)
+        return juce::String (bandOf (p) == cLowCut || p == cCutSlope ? "Drag sideways: where the cut begins." : "Drag sideways: where it works. Up and down: how much.") + " Wheel: how steep. Shift: fine. Double-click: back to rest.";
     for (auto& d : dials)
         if (d->isVisible() && (d->isMouseOverOrDragging() || (Ring::keyboard && d->hasKeyboardFocus (false)))) return d->getDescription();
     if (! onBeat && heard.voiceHeard)
@@ -1063,7 +1160,7 @@ void StudioView::layOut()
         put (*switches[m], left - 4, 706, juce::jmax (wide + 8, 64.0f), 28);
     }
     line.place = place;
-    line.setBounds (place.box (0, 270, 1280, kBase - 270));
+    line.setBounds (place.box (0, 290, 1280, kBase - 290));
     for (auto* t : { &name, &entry })
     {
         t->setColour (juce::TextEditor::backgroundColourId, skin().ink); t->setColour (juce::TextEditor::textColourId, skin().pale());

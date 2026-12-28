@@ -12,6 +12,12 @@ constexpr int    kPiece = 512;                                  // a block is wo
 constexpr float  kSoundHere = 0.001f;                           // -60 dBFS: under it the input counts as silent
 constexpr int    kLongAgo = 1 << 30;
 const std::array<float, kPiece> kNothing {};
+juce::String stopsAt (float to)                                 // empty: the level reaches it
+{
+    return std::abs (to) <= kMostGain + 0.05f ? juce::String()
+         : "The level here stops at " + juce::String (to > 0 ? "+24" : "-24") + " dB, and this is " + juce::String (std::abs (to) - kMostGain, 1)
+           + " dB more. Turn the voice " + (to > 0 ? "up" : "down") + " by that much before it gets here.";
+}
 constexpr auto kOnTheBeat = "This copy sits on the beat. Do the ear check in the copy on your voice.";
 constexpr auto kBeforeFader = "The copy on the beat's track hears it before that track's fader, so the check would be wrong by that much. For the check, send the beat to the second input.";
 }
@@ -268,11 +274,11 @@ void VocalLensProcessor::piece (float* const* out, int outs, const float* const*
         chain.process (out, outs, beat, numSamples, left, bpm);
         cast.after (out, outs, numSamples, chain);
     }
-    else if (getLatencySamples() > 0)                            // the host has told everybody else to wait for this voice
+    else cast.rest (numSamples);
+    if (bypassed && getLatencySamples() > 0)                     // the host has told everybody else to wait for this voice
     {
         float* to[6];
         for (size_t c = 0; c < 6; ++c) { std::copy_n (raw[c % 2], numSamples, waits[c].data()); to[c] = waits[c].data(); }
-        cast.rest();
         cast.wait (to, 6, numSamples);
         for (size_t c = 0; c < 2; ++c) std::copy_n (waits[c].data(), numSamples, before[c].data());
         for (int c = 0; c < outs; ++c) std::copy_n (waits[(size_t) c].data(), numSamples, out[c]);
@@ -402,6 +408,7 @@ int VocalLensProcessor::useTimeSlice()
             board.add (raw, beat, size);
             if (songPlays && ! onBeat) faults.add (raw, beat, size, rate.load());
         }
+    board.songRuns = songPlays;
     faults.tick (songPlays);
     fifo.finishedRead (size1 + size2);
     if (size1 + size2 == 0 && lastBlock != 0 && sinceLastBlock() > 300)     // the host has stopped calling, and not: has never called. The meters fall instead of standing still
@@ -472,11 +479,20 @@ Live VocalLensProcessor::live()
     const bool onBeat = board.value (cRole) > 0.5f;             // there the level moves the beat, and the voice is only listened to
     if (rate.load() > 0) meter.read (l, onBeat ? 0.0f : l.gainDb);
     if (onBeat && l.overKnown) l.voiceOverBeatDb -= l.gainDb;
+    if (onBeat && l.overKnown) l.sungBeatLufs += l.gainDb;
     if (onBeat) { l.beatLufs += l.gainDb; for (auto& b : l.beat) b += l.gainDb; }
     else l.warnings = faults.warnings();
     l.hostPlaying = songRuns && alive();
     l.beatByCopy = byCopy && alive();
-    if (l.beatByCopy) l.overKnown = false;                      // before a fader that nobody here can see
+    if (l.beatByCopy && ! beatFader) l.overKnown = false;       // before a fader that nobody here can see
+    if (l.overKnown)                                            // this copy hears its own track before the fader, and the other copy its track as well. A second input comes after it
+    {
+        const auto beatsFader = l.beatByCopy || onBeat ? beatFader.value_or (0.0f) : 0.0f;
+        l.sungBeatLufs    += beatsFader;
+        l.voiceOverBeatDb += (l.beatByCopy || ! onBeat ? voiceFader.value_or (0.0f) : 0.0f) - beatsFader;
+    }
+    l.voiceFader = voiceFader; l.beatFader = beatFader; l.wantedDb = wanted;
+    l.matched = beforeMatch && std::abs (l.gainDb - matchedAt) < 0.05f;
     return l;
 }
 
@@ -660,9 +676,7 @@ void VocalLensProcessor::useResult (bool use)
         if (use && ! used) gainBefore = gainNow();
         used = use;
         to = use ? gainListened + result.changeDb : gainBefore;
-        problem = std::abs (to) <= kMostGain + 0.05f ? juce::String()
-                : "The level here stops at " + juce::String (to > 0 ? "+24" : "-24") + " dB, and this is " + juce::String (std::abs (to) - kMostGain, 1)
-                  + " dB more. Turn the voice " + (to > 0 ? "up" : "down") + " by that much before it gets here.";
+        problem = stopsAt (to);
     }
     setGain (to);
     {
@@ -671,6 +685,35 @@ void VocalLensProcessor::useResult (bool use)
         to = stateGain;
     }
     *level = to;                                                // a project was loaded at this very moment, and its level counts
+}
+
+void VocalLensProcessor::want (float db)
+{
+    const ScopedLock sl (lock);
+    if (std::isfinite (db)) wanted = juce::jlimit (-24.0f, 24.0f, db);
+}
+
+void VocalLensProcessor::setFaders (std::optional<float> voice, std::optional<float> beat)
+{
+    const ScopedLock sl (lock);
+    const auto kept = [] (std::optional<float> x) { return x && std::isfinite (*x) ? std::optional<float> (juce::jlimit (-60.0f, 24.0f, *x)) : std::nullopt; };
+    voiceFader = kept (voice); beatFader = kept (beat);
+}
+
+void VocalLensProcessor::match (bool use)
+{
+    const auto now = live();
+    float to = 0;
+    {
+        const ScopedLock sl (lock);
+        if (use ? step != Step::live || ! wanted || ! now.overKnown : ! now.matched) return;
+        to = use ? now.gainDb + (board.value (cRole) > 0.5f ? -1.0f : 1.0f) * (*wanted - now.voiceOverBeatDb) : *beforeMatch;       // in the copy on the beat the level moves the beat
+        problem = stopsAt (to);
+        to = juce::jlimit (-kMostGain, kMostGain, to);
+        if (use) { if (! now.matched) beforeMatch = now.gainDb; matchedAt = to; }
+        else beforeMatch.reset();
+    }
+    setGain (to);
 }
 
 void VocalLensProcessor::setGain (float db)                     // without the lock: the host may answer from another thread
@@ -722,6 +765,8 @@ void VocalLensProcessor::getStateInformation (juce::MemoryBlock& out)
     {
         const ScopedLock sl (lock);
         if (song.loaded) o->setProperty ("reference", toJson (song));
+        for (const auto& [name, x] : { std::pair { "wanted_over_beat_db", wanted }, std::pair { "voice_fader_db", voiceFader }, std::pair { "beat_fader_db", beatFader } })
+            if (x) o->setProperty (name, *x);
     }
     const auto text = juce::JSON::toString (state, true);
     out.replaceAll (text.toRawUTF8(), text.getNumBytesAsUTF8());
@@ -729,7 +774,7 @@ void VocalLensProcessor::getStateInformation (juce::MemoryBlock& out)
 
 void VocalLensProcessor::setStateInformation (const void* data, int size)
 {
-    if (data == nullptr || size <= 0 || size > (1 << 25)) return;
+    if (data == nullptr || size <= 0 || size > Board::kMostState) return;
     juce::var state;
     if (juce::JSON::parse (juce::String::createStringFromData (data, size), state).failed() || state["format"] != "vocallens-plugin") return;
 
@@ -748,6 +793,12 @@ void VocalLensProcessor::setStateInformation (const void* data, int size)
         ++loadNumber;
         song = {};
         fromJson (state["reference"], song);
+        for (auto [name, x] : { std::pair { "wanted_over_beat_db", &wanted }, std::pair { "voice_fader_db", &voiceFader }, std::pair { "beat_fader_db", &beatFader } })
+        {
+            x->reset();
+            if (const auto db = number (name, -60, 24, -1000); db > -999) *x = (float) db;
+        }
+        beforeMatch.reset();
         ++stateNumber;
         stateGain = gain;
     }

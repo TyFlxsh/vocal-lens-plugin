@@ -6,7 +6,7 @@ namespace
 {
 constexpr float  kFloorUnderTop = 80.0f;                // dB. An empty band must not drag the average of a tone picture down
 constexpr double kMemorySeconds = 120.0;                // how long the tone "so far" remembers
-constexpr size_t kMinute = 600, kThreeSeconds = 30, kTwoSecondsOfHops = 40, kSungBlocks = 100, kSungNeeded = 30;
+constexpr size_t kMinute = 600, kThreeSeconds = 30, kTwoSecondsOfHops = 40, kSungBlocks = 300, kSungNeeded = 30;
 }
 
 void ToneMeter::prepare (double sampleRate, bool forget)
@@ -190,6 +190,7 @@ void LiveMeter::read (Live& live, float gainDb) const
     const auto v = voiceLoudness (list), b = beatLoudness (list);
     live.overKnown = list.size() >= kSungNeeded && v > -70.0 && b > -70.0;
     live.voiceOverBeatDb = live.overKnown ? (float) (v - b) + gainDb : 0.0f;
+    live.sungBeatLufs = live.overKnown ? (float) b : kSilent;
 
     live.voice = ToneMeter::toDb (tone.now, g, true, false);
     live.beat  = ToneMeter::toDb (tone.now, g, false, true);

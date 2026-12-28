@@ -4,9 +4,8 @@ namespace vl
 {
 namespace
 {
-constexpr size_t kLearnBlocks = 80, kKnownBlocks = 20, kSungBlocks = 100;       // a block starts every 0.1 s
+constexpr size_t kLearnBlocks = 80, kKnownBlocks = 20, kSungBlocks = 100, kLessonBlocks = 6000;       // a block starts every 0.1 s
 constexpr size_t kMostUndo = 100;
-constexpr juce::int64 kMostPreset = 1 << 25;                   // as much as a project: some plug-ins keep a lot
 
 struct Factory { const char *name, *says; std::vector<std::pair<Control, float>> set; };
 
@@ -55,6 +54,7 @@ Board::Board (juce::AudioProcessor& p, const Chain& c) : chain (c)
         juce::RangedAudioParameter* made;
         if (i == cRole)          made = new juce::AudioParameterChoice (id, info.name, { "The voice", "The beat" }, 0, juce::AudioParameterChoiceAttributes().withAutomatable (false));
         else if (i == cEchoTime) made = new juce::AudioParameterChoice (id, info.name, juce::StringArray (kEchoTimes.data(), (int) kEchoTimes.size()), (int) info.usual);
+        else if (i == cCutSlope) made = new juce::AudioParameterChoice (id, info.name, juce::StringArray (kSlopes.data(), (int) kSlopes.size()), (int) info.usual);
         else if (isSwitch (i))   made = new juce::AudioParameterBool (id, info.name, info.usual > 0.5f, juce::AudioParameterBoolAttributes().withAutomatable (! still));
         else made = new juce::AudioParameterFloat (id, info.name, rangeOf (info), info.usual, juce::AudioParameterFloatAttributes().withAutomatable (! still)
                         .withStringFromValueFunction ([which] (float v, int) { return controlText (which, v); }));
@@ -98,14 +98,16 @@ void Board::add (const float* const* voice, const float* const* beat, int n)
         if (! even || hops.size() < (size_t) kHopsPerBlock) return;
         const std::vector<Powers> last (hops.begin(), hops.end());
         push (recent, average (last), 600);
-        if (recent.back().vv > juce::jmax (fromLufs (-60.0), sungFloor (recent, [] (const Powers& b) { return b.vv; }))) push (sung, recent.back(), kSungBlocks);
+        if (recent.back().vv <= juce::jmax (fromLufs (-60.0), sungFloor (recent, [] (const Powers& b) { return b.vv; }))) return;
+        push (sung, recent.back(), kSungBlocks);
+        if (learning && lesson.size() < kLessonBlocks) lesson.push_back (recent.back());
     });
 }
 
 void Board::learn (bool start)
 {
     const juce::ScopedLock sl (ears);
-    if (start) { sung.clear(); recent.clear(); }
+    if (start) { sung.clear(); recent.clear(); lesson.clear(); lesson.reserve (kLessonBlocks); ranOnce = false; }
     learning = start;
     problem = {};
 }
@@ -126,11 +128,24 @@ StudioLive Board::studio()
         heardBlocks = list.size();
         if (heardBlocks >= kKnownBlocks) { voiceAt = voiceLoudness (list); beatAt = beatLoudness (list); }
     }
+    if (learning)                                               // it goes on as long as the song plays: a verse alone says little about the hook
+    {
+        const juce::ScopedLock sl (ears);
+        heardBlocks = lesson.size();
+        voiceAt = beatAt = -100;
+        if (heardBlocks >= kLearnBlocks) { voiceAt = voiceLoudness (lesson); beatAt = beatLoudness (lesson); }
+        ranOnce = ranOnce || songRuns;
+    }
     if (learning && heardBlocks >= kLearnBlocks)
     {
-        learning = false;
         learned = true;
-        const auto put = [this] (Control c, double v) { auto& k = *knobs[(size_t) c]; k.beginChangeGesture(); k.setValueNotifyingHost (k.convertTo0to1 (juce::jlimit (kControlInfo[(size_t) c].low, kControlInfo[(size_t) c].high, (float) v))); k.endChangeGesture(); };
+        if (ranOnce && ! songRuns) learning = false;
+        const auto put = [this] (Control c, double v)
+        {
+            const auto to = juce::jlimit (kControlInfo[(size_t) c].low, kControlInfo[(size_t) c].high, (float) v);
+            if (std::abs (value (c) - to) < 0.1f) return;
+            auto& k = *knobs[(size_t) c]; k.beginChangeGesture(); k.setValueNotifyingHost (k.convertTo0to1 (to)); k.endChangeGesture();
+        };
         put (cVoiceAt, voiceAt);
         if (beatAt > -60) put (cBeatAt, beatAt);
     }
@@ -188,7 +203,7 @@ void Board::setValue (Control c, float v)
 void Board::endMove (Control c)
 {
     knobs[(size_t) c]->endChangeGesture();
-    if (partOfSound (c) && ! equal (atStart, read())) remember (atStart);
+    if (partOfSound (c) && ! equal (atStart, read())) { remember (atStart); atStart = read(); }        // two controls let go together are one step
 }
 
 Board::Step Board::stepBack (const Step& to)
@@ -243,7 +258,7 @@ std::vector<PresetInfo> Board::presets()
     for (const auto& f : files)
     {
         juce::var v; juce::StringArray with;
-        if (f.getSize() <= kMostPreset && juce::JSON::parse (f.loadFileAsString(), v).wasOk())
+        if (f.getSize() <= kMostState && juce::JSON::parse (f.loadFileAsString(), v).wasOk())
             if (const auto* all = v["plugins"].getArray()) for (auto& g : *all) with.addIfNotAlreadyThere (g["name"].toString().substring (0, 40));
         with.removeEmptyStrings();
         list.push_back ({ f.getFileNameWithoutExtension(), with.isEmpty() ? juce::String ("Yours") : "Yours, with " + with.joinIntoString (", "), true });
@@ -265,7 +280,7 @@ void Board::loadPreset (int index)
     else if (const auto i = (size_t) (index - (int) factory().size()); index >= 0 && i < files.size())
     {
         juce::var v;
-        if (files[i].getSize() > kMostPreset || juce::JSON::parse (files[i].loadFileAsString(), v).failed() || v["format"] != "vocallens-preset")
+        if (files[i].getSize() > kMostState || juce::JSON::parse (files[i].loadFileAsString(), v).failed() || v["format"] != "vocallens-preset")
         {
             problem = files[i].getFileName() + " is not a VocalLens preset.";
             return;
@@ -290,24 +305,27 @@ void Board::loadPreset (int index)
     chosen = read();
 }
 
-void Board::savePreset (const juce::String& wanted)
+bool Board::savePreset (const juce::String& wanted, bool replace)
 {
     problem = {};
     const auto name = juce::File::createLegalFileName (wanted.trim()).substring (0, 60).trim();
-    if (name.isEmpty()) { problem = "A preset needs a name."; return; }
+    if (name.isEmpty()) { problem = "A preset needs a name."; return true; }
+    const auto file = presetFolder().getChildFile (name + ".json");
+    if (! replace && file.exists()) return false;
     auto* o = new juce::DynamicObject();
     const juce::var preset (o);
     o->setProperty ("format", "vocallens-preset");
     o->setProperty ("studio", toObject (read(), false));
     if (guests != nullptr) o->setProperty ("plugins", guests());
-    if (! presetFolder().createDirectory() || ! presetFolder().getChildFile (name + ".json").replaceWithText (juce::JSON::toString (preset)))
+    if (! presetFolder().createDirectory() || ! file.replaceWithText (juce::JSON::toString (preset)))
     {
         problem = "The preset could not be saved in " + presetFolder().getFullPathName() + ".";
-        return;
+        return true;
     }
     const juce::ScopedLock sl (own);
     presetName = name;
     chosen = read();
+    return true;
 }
 
 //============================================================================== the project

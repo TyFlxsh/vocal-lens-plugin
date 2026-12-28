@@ -1,9 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
-project(VocalLens VERSION 0.3.0 LANGUAGES C CXX)
+project(VocalLens VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")      # Microsoft's runtime inside the plug-in: not every computer has it installed
 
 set(JUCE_DIR "C:/VocalLensTools/juce/JUCE" CACHE PATH "JUCE 9.0.7")
 add_subdirectory("${JUCE_DIR}" juce EXCLUDE_FROM_ALL)

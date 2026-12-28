@@ -1,0 +1,62 @@
+VOCALLENS FOR TESTERS - version 0.4.0, build of 28 December 2026
+
+Had an earlier 0.4.0? Replace it with this one: it could get far too loud with some trial plug-ins.
+
+A voice chain for your DAW: ten tools, from clean-up to reverb. It gives you tools and a fair way to hear them.
+It never says what is right.
+
+STILL IN DEVELOPMENT. Things can change or break. SAVE YOUR PROJECT FIRST, and work on a copy.
+The window says so too, under the name.
+
+
+WHAT YOU NEED
+  Windows 10 or 11, 64 bit, and a DAW that loads VST3. It was tried in FL Studio only. There is no Mac version.
+
+
+INSTALL
+  1. Before you unzip: right-click the ZIP, choose Properties, tick "Unblock" if it is there, and press OK.
+  2. Unzip it.
+  3. Close your DAW. Copy the whole folder "VocalLens.vst3" to
+         C:\Program Files\Common Files\VST3
+     Windows asks for permission, because all plug-ins live there.
+  4. Start your DAW and let it look for new plug-ins.
+     FL Studio: Options > File settings > Manage plugins > Find installed plugins.
+  To remove it, delete that folder again.
+
+  VocalLens is not signed yet, so Windows or a virus scanner may say it does not know the maker.
+  Only use the file you got from the person who invited you.
+
+
+FIRST FIVE MINUTES (FL Studio)
+  1. Click the mixer track of your voice. Right-click the small arrow at the bottom of an empty track and choose
+     "Route to this track only". Put VocalLens on that track, as the last effect.
+  2. Put a second VocalLens on the mixer track of the beat, open Clean there and choose "On the beat".
+     The two copies find each other.
+  3. Play the loudest part of your song and press "Learn my levels". It keeps listening until the song stops.
+  4. Load a preset, or move one control. Nothing changes until you do.
+  5. Compare: "Before" is your untouched voice, exactly as loud as the result.
+  6. In Tone and Clean, drag the points on the graph: sideways for the frequency, up and down for the amount.
+     The mouse wheel over a point makes it steeper. Double-click brings it back.
+  7. "Check", at the top, shows voice and beat side by side. Type what your DAW shows for the two faders, choose the
+     distance you want and press Match.
+
+  "Runs on VocalLens", under the big figure, lets one of your own plug-ins do a tool's work. The first time it looks
+  through all your plug-ins, which can take some minutes. A plug-in that crashes there can take your DAW with it.
+
+
+WHAT IT KEEPS
+  Your presets: Documents\VocalLens\Presets. The list of your plug-ins: %APPDATA%\VocalLens.
+  VocalLens itself sends nothing over the internet, and has no account and no key.
+
+
+WHAT WE WOULD LIKE TO KNOW
+  1. Did it install and open? Which Windows, which DAW and version?
+  2. Where did you get stuck, or not know what to do next?
+  3. Which tool did you use most, and which not at all?
+  4. Did you hear a click, a crackle or a jump in loudness? What did you do just before?
+  5. Did everything come back after you closed and reopened the project?
+  6. On the graph: could you put a point exactly where you wanted it?
+  7. Did the level on the Check page fit what you hear?
+  8. Which of your own plug-ins did you try behind a tool? Did it keep the change you had set?
+  9. Would you use it on your next song? Why, or why not?
+  If something breaks, a screenshot and the last thing you clicked help most.

@@ -4,6 +4,7 @@
 
 #include <juce_core/juce_core.h>
 #include <array>
+#include <optional>
 #include <vector>
 
 namespace vl
@@ -35,7 +36,11 @@ struct Live                                 // what the plug-in hears now
     float beatLufs    = kSilent;
     float voicePeakDb = kSilent;            // highest sample of the last 2 s
     bool  overKnown   = false;              // enough singing over the beat to say how they relate
-    float voiceOverBeatDb = 0;              // LU, while singing, over about the last 10 s of singing
+    float voiceOverBeatDb = 0;              // LU, while singing, over about the last 30 s of singing, without the deep bass, and with the faders below
+    float sungBeatLufs = kSilent;           // the beat's part of it. The voice stands voiceOverBeatDb over it
+    std::optional<float> voiceFader, beatFader;     // dB, typed: a DAW does not tell a plug-in where its faders stand. The beat's counts only if the beat comes from a copy
+    std::optional<float> wantedDb;          // how far over the beat the user wants the voice. Never ours to say
+    bool  matched = false;                  // the voice plays as Match set it, and it can be taken back
     Curve voice {}, beat {};                // smoothed for the eye
     Curve before {};                        // the voice as it came in, before anything here touched it
     std::vector<Warning> warnings;
@@ -102,6 +107,10 @@ public:
     virtual void undo() = 0;                // back to the round before
     virtual void useResult (bool use) = 0;  // puts changeDb on the voice, or takes it off again
     virtual void setGain (float db) = 0;    // by hand, -24 to +24
+
+    virtual void want (float overBeatDb) = 0;
+    virtual void match (bool use) = 0;      // puts the voice where it is wanted, or back to where it was
+    virtual void setFaders (std::optional<float> voice, std::optional<float> beat) = 0;
 
     virtual void loadReference (const juce::File&) = 0;    // a song, or a .vocallens-reference.json made by VocalLens Core
     virtual void clearReference() = 0;

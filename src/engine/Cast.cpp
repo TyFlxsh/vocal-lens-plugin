@@ -13,6 +13,13 @@ float ease (float x) noexcept           { x = juce::jlimit (0.0f, 1.0f, x); retu
 Role  role (int seat)                   { return roleOf (seat); }
 bool  isComp (int seat)                 { return seat == seatComp1 || seat == seatComp2; }
 
+// No plug-in needs more than this to be as loud as VocalLens. It was silent while it was measured, or the project is damaged
+bool believable (const Learned& l)
+{
+    const auto fine = [] (float db) { return std::abs (db) <= 40; };
+    return fine (l.trimDb) && std::all_of (l.parts.begin(), l.parts.end(), [&] (auto& p) { return std::all_of (p.map.rows.begin(), p.map.rows.end(), [&] (auto& r) { return fine (r.trimDb); }); });
+}
+
 juce::var toJson (const Learned& l)
 {
     const auto numbers = [] (const auto& list) { juce::Array<juce::var> a; for (auto x : list) a.add (std::round ((double) x * 1e5) / 1e5); return juce::var (a); };
@@ -33,6 +40,7 @@ juce::var toJson (const Learned& l)
             rows.add (juce::var (w));
         }
         q->setProperty ("control", kControlInfo[(size_t) p.control].id); q->setProperty ("knobs", knobs); q->setProperty ("steps", steps); q->setProperty ("rows", rows); q->setProperty ("miss", p.map.miss);
+        if (shapeOf (p.control).hz != kControls) { q->setProperty ("shape", numbers (p.shape)); q->setProperty ("tried", numbers (p.tried)); }
         parts.add (juce::var (q));
     }
     o->setProperty ("before", before); o->setProperty ("trim", l.trimDb); o->setProperty ("parts", parts);
@@ -58,7 +66,7 @@ bool fromJson (const juce::var& v, Learned& l, int knobs)       // a project fil
         Learned::Part q;
         for (size_t c = 0; c < kControls; ++c) if (p["control"].toString() == kControlInfo[c].id) q.control = (Control) c;
         const auto *k = p["knobs"].getArray(), *s = p["steps"].getArray(), *rows = p["rows"].getArray();
-        if (q.control == kControls || k == nullptr || s == nullptr || rows == nullptr || (k->isEmpty() && q.control != cWidth) || k->size() > 16 || s->size() != k->size() || rows->isEmpty() || rows->size() > 64) return false;
+        if (q.control == kControls || k == nullptr || s == nullptr || rows == nullptr || (k->isEmpty() && q.control != cWidth) || k->size() > 16 || s->size() != k->size() || rows->size() < 2 || rows->size() > 64) return false;
         for (int i = 0; i < k->size(); ++i) { const auto n = (int) (*k)[i]; if (n < 0 || n >= knobs) return false; q.map.knob.push_back (n); q.map.steps.push_back ((bool) (*s)[i]); }
         for (auto& r : *rows)
         {
@@ -72,9 +80,12 @@ bool fromJson (const juce::var& v, Learned& l, int knobs)       // a project fil
             q.map.rows.push_back (std::move (w));
         }
         q.map.miss = number (p["miss"], 0, 10);
+        q.learnedFor (neutral());                               // projects from before the places could be moved
+        for (auto [name, to] : { std::pair { "shape", &q.shape }, std::pair { "tried", &q.tried } })
+            if (const auto* x = p[name].getArray(); x != nullptr && x->size() == 2) *to = { number ((*x)[0], -1, 20000), number ((*x)[1], -1, 20) };
         l.parts.push_back (std::move (q));
     }
-    return ! l.parts.empty();
+    return ! l.parts.empty() && believable (l);
 }
 }
 
@@ -93,10 +104,13 @@ struct Cast::Guest
     float mix = 0, in = 1, out = 1, part = 1, partTo = 1;       // part: of the plug-in against the voice as it went in
     std::atomic<bool> open { false };                           // its own window: then the plug-in leads, and runs even while it rests, or it would never take in what is changed there
     std::atomic<bool> touched { false };                        // something was changed there: that is heard, also when VocalLens's control stands at 0
+    std::atomic<bool> dead { false };                           // it sends nothing but broken numbers. VocalLens does its work, until it is chosen again
+    int sick = 0, rings = 0;                                    // samples: of broken numbers so far, and until a reverb that is not heard has died away
     std::array<std::array<KWeight, 2>, 2> ear;                  // how loud it makes the voice: what goes in, what comes out
     std::array<double, 2> power {};
     float weight = 0, usualDb = 0, matchDb = 0; bool usual = false;      // usual: before its window was opened. That is how loud it stays meanwhile
     // message thread, then the learning thread
+    bool reshape = false;                                       // only a place or a steepness has changed
     bool follow = false;                                        // learned again after its window: VocalLens's control goes where the plug-in stood
     std::vector<bool> theirs;                                   // EQ: these parts were set up by hand meanwhile
 
@@ -107,7 +121,7 @@ struct Cast::Guest
         line.setSize (2, late + kMost);
         work.clear(); line.clear();
         midi.ensureSize (256);
-        lineAt = wakes = checks = 0; mix = 0; in = out = 1;
+        lineAt = wakes = checks = sick = rings = 0; mix = 0; in = out = 1; dead = false;
         weight = usualDb = matchDb = 0; usual = false; power = {};
         for (auto& e : ear) for (auto& k : e) k.prepare (plugin->getSampleRate() > 0 ? plugin->getSampleRate() : 48000.0, true);
         held.clear();
@@ -170,7 +184,8 @@ Place Cast::place (int seat)
     p.state = c.state; p.name = PlugInList::nameOf (c.what); p.id = c.state == Place::State::own ? juce::String() : c.what.createIdentifierString(); p.problem = c.problem; p.open = c.window != nullptr;
     const auto at = std::find (job.begin(), job.end(), seat);
     p.progress = at != job.end() ? juce::jlimit (0.0f, 1.0f, progress * (float) job.size() - (float) (at - job.begin())) : 0.0f;
-    if (c.state == Place::State::ready && c.guest != nullptr)
+    if (c.state == Place::State::ready && c.guest != nullptr && c.guest->dead) { p.state = Place::State::failed; p.problem = "Its sound broke off, so VocalLens does it itself now. Choose it again to start it anew."; }
+    else if (c.state == Place::State::ready && c.guest != nullptr)
         for (auto& part : c.guest->learned.parts)
         {
             juce::StringArray names;
@@ -250,7 +265,10 @@ void Cast::seated (int seat, std::unique_ptr<juce::AudioPluginInstance> plugin)
     if (c.base.getSize() == 0) plugin->getStateInformation (c.base);
     c.guest = std::make_shared<Guest>();
     c.guest->plugin = std::move (plugin);
-    c.guest->known = ! c.learned.isVoid() && fromJson (c.learned, c.guest->learned, c.guest->plugin->getParameters().size());
+    c.guest->known = ! c.learned.isVoid() && fromJson (c.learned, c.guest->learned, c.guest->plugin->getParameters().size())
+                     && std::all_of (c.guest->learned.parts.begin(), c.guest->learned.parts.end(), [&] (auto& p) { return (shapeOf (p.control).hz != kControls) == (seat == seatEq); });
+    if (c.guest->known && c.learned["again"]) { c.guest->known = false; c.guest->follow = true; c.guest->theirs.assign (c.guest->learned.parts.size(), false); }       // saved while its window was open: as if it had been closed
+    if (seat == seatComp2 && chairs[seatComp1].guest != nullptr && ! chairs[seatComp1].guest->known) c.guest->known = false;       // it was learned behind the other one
     c.state = c.guest->known ? Place::State::ready : Place::State::learning;
     if (c.guest->known) take (*c.guest);
 }
@@ -319,7 +337,8 @@ void Cast::timerCallback()
     // Guests change behind a short silence, so that nothing clicks
     const auto next = wanted();
     const auto same = rigs.current() != nullptr ? rigs.current()->seat == next->seat : std::all_of (next->seat.begin(), next->seat.end(), [] (auto& g) { return g == nullptr; });
-    const bool idle = juce::Time::getMillisecondCounter() - lastPiece > 150;
+    const bool exports = owner.isNonRealtime(), idle = juce::Time::getMillisecondCounter() - lastPiece > (exports ? 2000u : 150u);
+    if (exports && ! idle) { hush = false; return; }            // an export ends with the plug-ins it began with, and has no holes
     if (! same)
     {
         if (! hush) { hush = true; hushSince = juce::Time::getMillisecondCounter(); }
@@ -341,11 +360,41 @@ void Cast::timerCallback()
                 if (isComp (i)) for (int s : { seatComp1, seatComp2 }) if (chairs[(size_t) s].guest != nullptr) job.push_back (s);
                 progress = 0;
                 stop = false;
+                shape = dials();
                 startThread();                                  // the sound has a far higher priority anyway, and somebody is waiting
                 return;
             }
         if (std::all_of (chairs.begin(), chairs.end(), [] (auto& c) { return c.window == nullptr && c.state != Place::State::loading; })) { stopTimer(); toVar(); }
     }
+}
+
+// The EQ follows when a place or a steepness is changed: a moment after the hand has let go. Until then VocalLens does that control itself
+void Cast::keepUp()
+{
+    auto& c = chairs[seatEq];
+    if (c.guest == nullptr || c.state != Place::State::ready || c.window != nullptr || isTimerRunning() || dial == nullptr || owner.isNonRealtime()) return;
+    const auto s = dials();
+    bool same = true, asks = false;
+    for (auto& p : c.guest->learned.parts)
+    {
+        const auto x = shapeOf (p.control);
+        same = same && juce::exactlyEqual (s[x.hz], seen[x.hz]) && juce::exactlyEqual (s[x.steep], seen[x.steep]);
+        asks = asks || (! p.fits (s) && ! Learned::Part::alike (p.tried, p.wants (s)));
+    }
+    seen = s;
+    if (! same || ! asks) { stillSince = juce::Time::getMillisecondCounter(); return; }
+    if (juce::Time::getMillisecondCounter() - stillSince < 900) return;
+    c.guest->reshape = true;
+    c.guest->known = false;
+    c.state = Place::State::learning;
+    startTimerHz (30);
+}
+
+Settings Cast::dials() const
+{
+    auto s = neutral();
+    if (dial != nullptr) for (int k = 0; k < kControls; ++k) s[(size_t) k] = dial ((Control) k);
+    return s;
 }
 
 bool Cast::settled() { return ! isTimerRunning() && ! isThreadRunning() && ! isUpdatePending(); }
@@ -375,6 +424,8 @@ void Cast::run()                                                // the guests of
         auto& g = *chairs[(size_t) job[i]].guest;
         const auto expected = role (job[i]) == Role::eq ? 700.0f : 65.0f;
         Bench bench (*g.plugin, rate, stop);
+        bench.shape = shape;
+        if (std::exchange (g.reshape, false) && ! g.follow && ! g.learned.parts.empty()) { bench.reshape (g.learned); continue; }
         if (role (job[i]) == Role::eq && g.follow)              // its bands go back to rest first, or what they do now would be taken for the plug-in's own sound and be added twice
         {
             const auto& knobs = g.plugin->getParameters();
@@ -406,6 +457,7 @@ void Cast::run()                                                // the guests of
             else if (i == 0) for (auto at : Bench::kRideAt) { first[at] = 0; passed[at] = sung; }
         }
         else g.learned = role (job[i]) == Role::eq ? bench.learnEq() : role (job[i]) == Role::ess ? bench.learnEss (kLevel) : role (job[i]) == Role::warm ? bench.learnWarm (kLevel) : role (job[i]) == Role::wide ? bench.learnWide (kLevel) : bench.learnReverb (kLevel);
+        if (! believable (g.learned)) g.learned.parts.clear();
     }
     if (isComp (job[0])) for (auto s : job) { auto& g = *chairs[(size_t) s].guest; g.learned.stands = g.follow ? juce::jlimit (0.0f, 100.0f, stood / kHoldsBack) : -1.0f; }
     if (! stop) jobDone = true;
@@ -435,7 +487,9 @@ void Cast::windowShut (int seat)
     if (c.guest == nullptr) return;
     c.guest->open = false;
     const auto& knobs = c.guest->plugin->getParameters();
-    const auto stood = [&] (Control control) { return dial (switchOf (kControlInfo[(size_t) control].module)) < 0.5f ? (control == cLowCut ? kNoCut : 0.0f) : dial (control) * (seat == seatComp1 && chairs[seatComp2].guest != nullptr ? 0.5f : 1.0f); };
+    const auto now_ = dials();
+    const auto elsewhere = [&] (Control control) { const auto* p = std::as_const (c.guest->learned).part (control); return p != nullptr && ! p->fits (now_); };       // VocalLens does this one itself
+    const auto stood = [&] (Control control) { return elsewhere (control) || dial (switchOf (kControlInfo[(size_t) control].module)) < 0.5f ? (control == cLowCut ? kNoCut : 0.0f) : dial (control) * (seat == seatComp1 && chairs[seatComp2].guest != nullptr ? 0.5f : 1.0f); };
     auto& parts = c.guest->learned.parts;
     std::vector<bool> theirs (parts.size(), false);
     for (size_t p = 0; p < parts.size(); ++p)
@@ -461,11 +515,11 @@ void Cast::windowShut (int seat)
             }
         turn (parts[p].control, best * (seat == seatComp1 && chairs[seatComp2].guest != nullptr ? 2.0f : 1.0f));       // an EQ's band that was set up anew is the user's own now
     }
+    c.base.reset();                                             // also when no control was moved: a room or a sample is none
+    c.guest->plugin->getStateInformation (c.base);
     if (! other) return;
     c.guest->follow = true;
     c.guest->theirs = theirs;
-    c.base.reset();
-    c.guest->plugin->getStateInformation (c.base);
     c.guest->known = false;
     c.state = Place::State::learning;
     if (seat == seatComp1 && chairs[seatComp2].guest != nullptr) { chairs[seatComp2].guest->known = false; chairs[seatComp2].state = Place::State::learning; }
@@ -487,7 +541,12 @@ juce::var Cast::toVar()
         auto settings = c.base;
         if (c.window != nullptr && c.guest != nullptr) { settings.reset(); c.guest->plugin->getStateInformation (settings); }      // the user is at it right now
         o->setProperty ("settings", settings.toBase64Encoding());
-        if (c.guest != nullptr && c.guest->known) o->setProperty ("learned", toJson (c.guest->learned));
+        if (c.guest != nullptr && c.guest->known)
+        {
+            const auto l = toJson (c.guest->learned);
+            if (c.window != nullptr && c.guest->touched) l.getDynamicObject()->setProperty ("again", true);        // it no longer fits these settings
+            o->setProperty ("learned", l);
+        }
         else if (c.guest == nullptr && ! c.learned.isVoid()) o->setProperty ("learned", c.learned);       // not on this computer: nothing is lost
         all.add (juce::var (o));
     }
@@ -557,10 +616,32 @@ void Cast::measure (Loud& l, const float* const* x, int channels, int n) noexcep
     if (&l == loud.data()) weight += (float) w * (1 - weight);
 }
 
+void Cast::rest (int n) noexcept
+{
+    lastPiece = juce::Time::getMillisecondCounter();
+    rig = rigs.look();
+    fresh = true;
+    hushed = hush.load();                                       // no guest is heard, so they may be changed at once
+    if (rig != nullptr) if (auto* g = rig->seat[seatReverb].get(); g != nullptr) { g->mix = 0; ringOut (*g, n); }
+}
+
+// A reverb that is no longer heard goes on with silence until it is empty. If it only stopped, its old tail would come out when it is turned up again
+void Cast::ringOut (Guest& g, int n) noexcept
+{
+    if (g.rings <= 0 || g.dead) return;
+    g.work.clear (0, n);
+    juce::AudioBuffer<float> view (g.work.getArrayOfWritePointers(), g.work.getNumChannels(), n);
+    g.midi.clear();
+    g.plugin->setPlayHead (owner.getPlayHead());
+    g.plugin->processBlock (view, g.midi);
+    g.rings = view.getMagnitude (0, n) > 1e-5f ? g.late + (int) rate : g.rings - n;
+}
+
 // One guest. wetOnly: a reverb, whose sound comes on top of the voice instead of in its place
 void Cast::play (Guest& g, float* const* x, int channels, int n, float in, float out, bool wants, float shows, const float* const* wetOnly) noexcept
 {
-    wants = wants || (g.open && g.touched && wetOnly == nullptr);
+    wants = (wants || (g.open && g.touched && wetOnly == nullptr)) && ! g.dead;
+    const auto bare = out;
     out *= gainOf (g.matchDb);
     auto& line_ = g.line;
     const auto size = line_.getNumSamples();
@@ -582,6 +663,7 @@ void Cast::play (Guest& g, float* const* x, int channels, int n, float in, float
         g.wakes = g.late + (int) (0.05 * rate);                 // what is still inside belongs to another moment
         g.in = in; g.out = out;
         if (wetOnly == nullptr) for (int c = 0; c < channels; ++c) std::copy_n (dry[c], n, x[c]);
+        else ringOut (g, n);
         return;
     }
     const auto step = 1.0f / (float) n;
@@ -597,6 +679,12 @@ void Cast::play (Guest& g, float* const* x, int channels, int n, float in, float
     g.plugin->setPlayHead (owner.getPlayHead());
     g.plugin->processBlock (view, g.midi);
     const float *left = g.work.getReadPointer (0), *right = g.work.getReadPointer (g.plugin->getTotalNumOutputChannels() > 1 ? 1 : 0);
+    if (wetOnly != nullptr) g.rings = g.late + (int) rate;
+    bool whole = true;
+    for (int i = 0; i < n; ++i) whole = whole && std::isfinite (left[i]) && std::isfinite (right[i]);
+    g.sick = whole ? juce::jmax (0, g.sick - n) : g.sick + n;
+    if (! whole) wants = false;                                 // the voice as it went in is better than none
+    if (g.sick > (int) (0.1 * rate)) g.dead = true;
     if (g.wakes > 0) g.wakes -= n;
     if (sings && g.wakes <= 0)                                  // a preset may be far louder. While its window is open it stays as loud as it was; learning takes care of it afterwards
     {
@@ -617,6 +705,13 @@ void Cast::play (Guest& g, float* const* x, int channels, int n, float in, float
         if (g.open) { if (g.touched && g.weight > 0.5f && (g.usual || wetOnly == nullptr)) { const auto off = g.usualDb - db; goal = off > 1.5f ? off - 1.5f : juce::jmin (0.0f, off + 1.5f); } }
         else if (g.weight > 0.8f) { g.usualDb = g.usual ? g.usualDb + slow * (db - g.usualDb) : db; g.usual = true; }
         g.matchDb += (float) (1 - std::exp (-n / (0.15 * rate))) * (juce::jlimit (-24.0f, 24.0f, goal) - g.matchDb);
+        if (g.open && g.touched && (g.usual || wetOnly == nullptr))     // up it goes slowly, but down at once: what was lifted may come back at full level any moment
+            if (const auto most = g.usualDb + 6 - (float) (10 * std::log10 ((sum[1] / n + 1e-12) / (juce::jmax (sum[0] / n, g.power[0]) + 1e-12))); g.matchDb > most)
+            {
+                g.matchDb = juce::jmax (-24.0f, most);
+                out = bare * gainOf (g.matchDb);
+                g.out = juce::jmin (g.out, out);
+            }
     }
     const auto move = (float) (1 / (0.03 * rate));
     for (int i = 0; i < n; ++i)
@@ -659,8 +754,17 @@ void Cast::before (float* const* x, int channels, int n, Settings& s, Chain::Hel
     if (! on (Module::wide) || channels < 2) goal[cWidth] = 0;
     constexpr Control moves[] { cLowCut, cBody, cPresence, cAir, cEss, cRide, cWarm, cReverb, cReverbSize, cWidth };
     if (fresh) now = goal;
+    if (auto* g = rig->seat[seatEq].get(); g != nullptr)
+        for (auto& p : g->learned.parts)
+        {
+            auto& x = given[(size_t) p.control];
+            const auto to = p.fits (asked) ? 1.0f : 0.0f;
+            x = fresh ? to : x + (1 - (float) std::exp (-n / (0.02 * rate))) * (to - x);
+            if (std::abs (x - to) < 0.002f) x = to;
+        }
     fresh = false;
 
+    const auto theirs = [this] (Control c) { const auto rest = kControlInfo[(size_t) c].usual; return rest + given[(size_t) c] * (now[(size_t) c] - rest); };
     const auto level = gainOf (kLevel - voiceAt);
     const bool two = rig->seat[seatComp1] != nullptr && rig->seat[seatComp2] != nullptr;
     for (int done = 0; done < n;)
@@ -680,7 +784,7 @@ void Cast::before (float* const* x, int channels, int n, Settings& s, Chain::Hel
             for (size_t p = 0; p < g->learned.parts.size(); ++p)
             {
                 const auto& part = g->learned.parts[p];
-                const auto at = now[(size_t) part.control] * (seat == seatComp1 && two ? 0.5f : 1.0f);
+                const auto at = seat == seatEq ? theirs (part.control) : now[(size_t) part.control] * (seat == seatComp1 && two ? 0.5f : 1.0f);
                 hold (*g, part.map, p, at);
                 part.map.look (at, [] (int, float) {}, nullptr, &trim, &g->partTo);
                 if (seat == seatWide && g->open && g->touched) g->partTo = 1;            // its window leads: all of it is heard
@@ -704,19 +808,22 @@ void Cast::before (float* const* x, int channels, int n, Settings& s, Chain::Hel
 
     // What the guests do is taken out of VocalLens's own chain, and what they miss is added there
     for (int seat = 0; seat < kSeats; ++seat)
-        if (const auto* g = rig->seat[(size_t) seat].get(); g != nullptr)
+        if (const auto* g = rig->seat[(size_t) seat].get(); g != nullptr && ! g->dead)
             for (auto& part : g->learned.parts)
             {
                 const auto at = now[(size_t) part.control];
                 if (seat == seatEq)
                 {
                     std::array<float, kShapeBands> curve {};
-                    part.map.look (at, [] (int, float) {}, &curve);
+                    const auto guest = theirs (part.control), share = given[(size_t) part.control];
+                    part.map.look (guest, [] (int, float) {}, &curve);
                     auto only = neutral();
-                    only[(size_t) part.control] = at;
+                    only[(size_t) part.control] = guest;
+                    if (const auto x = shapeOf (part.control); part.control == cLowCut) only[x.steep] = part.shape[1]; else { only[x.hz] = part.shape[0]; only[x.steep] = part.shape[1]; }
                     for (int b = 0; b < kShapeBands; ++b) help.fill[(size_t) b] += juce::jlimit (-24.0f, 24.0f, juce::jmax (-24.0f, toneDb (only, shapeHz (b))) - curve[(size_t) b]);
                     help.fills = true;
-                    s[(size_t) part.control] = kControlInfo[(size_t) part.control].usual;
+                    const auto rest = kControlInfo[(size_t) part.control].usual;
+                    s[(size_t) part.control] = share >= 1 ? rest : part.control == cLowCut ? at : rest + (1 - share) * (at - rest);
                 }
                 else if (seat == seatReverb) s[cReverb] = 0;
                 else if (seat == seatWide)
@@ -743,7 +850,7 @@ void Cast::after (float* const* x, int channels, int n, Chain& chain) noexcept
 {
     if (rig == nullptr || fresh) return;
     measure (loud[2], x, channels, n);
-    if (auto* g = rig->seat[seatReverb].get(); g != nullptr)
+    if (auto* g = rig->seat[seatReverb].get(); g != nullptr && ! g->dead)
     {
         const auto amount = now[cReverb] * 0.01f;
         float trim = g->learned.trimDb;
@@ -769,7 +876,7 @@ void Cast::after (float* const* x, int channels, int n, Chain& chain) noexcept
     }
     measure (loud[3], x, channels, n);
     if (rig->seat[seatComp1] != nullptr || rig->seat[seatComp2] != nullptr) chain.doing[(size_t) Module::ride] = rideNow + chain.doing[(size_t) Module::ride];
-    if (rig->seat[seatEss] != nullptr) chain.doing[(size_t) Module::ess] = juce::jmin (0.0f, essNow);
+    if (rig->seat[seatEss] != nullptr && ! rig->seat[seatEss]->dead) chain.doing[(size_t) Module::ess] = juce::jmin (0.0f, essNow);
     if (rig->seat[seatWarm] != nullptr && now[cWarm] > 0) chain.doing[(size_t) Module::warm] = 20 * std::log10 (0.0774f * now[cWarm] * 0.01f + 1e-4f);
     if (weight > 0.15f && loud[0].power > 1e-10 && loud[2].power > 1e-10 && loud[1].power > 1e-10 && loud[3].power > 1e-10)
         chain.extraDb = (float) juce::jlimit (-24.0, 24.0, 10 * std::log10 (loud[1].power / loud[0].power * loud[3].power / loud[2].power));

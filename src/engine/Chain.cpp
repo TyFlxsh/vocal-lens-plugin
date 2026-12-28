@@ -130,13 +130,7 @@ void Chain::reset() noexcept
     for (auto& f : tone) f.clear();
     toneRuns = {}; warmLast = {};
     sideCut.clear(); sideCutMix = 0; hazeRuns = false; sides = {};
-    const auto wipe = [] (Line& l) { std::fill (l.data.begin(), l.data.end(), 0.0f); };
-    for (auto& l : smear) wipe (l);
-    for (auto& l : tail) wipe (l);
-    for (auto& l : echo) wipe (l);
-    wipe (ahead);
-    damp = {}; echoDamp = echoCut = {}; wetCut = wetDamp = spaceEnv = spaceLevel = 0; wobble = 0;
-    echoNow = echoNext = echoFade = 0; spaceIdle = 1 << 30;
+    emptySpace();
     dryPower = wetPower = matchWeight = 0; matchKnown = false; matchDb = 0;
     for (auto& d : doing) d = 0;
     for (auto& w : wide) w = 0;
@@ -248,19 +242,20 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
     double dryNow = 0;
     for (int i = 0; i < n; ++i)
     {
-        const float in0[] { std::isfinite (x[0][i]) ? x[0][i] : 0.0f, std::isfinite (x[1][i]) ? x[1][i] : 0.0f };
+        const auto whole = [] (float y) { return std::isfinite (y) ? juce::jlimit (-1000.0f, 1000.0f, y) : 0.0f; };        // the square of a huge one is infinite
+        const float in0[] { whole (x[0][i]), whole (x[1][i]) };
         if (! atRest) for (int c = 0; c < channels; ++c) x[c][i] = in0[c];                   // one bad sample from the plug-in before must not live on in the filters
         double v = 0, b = 0;
         for (size_t c = 0; c < 2; ++c)
         {
-            const auto d = kDry[c].next (in0[c]), s = kSide[c].next (std::isfinite (side[c][i]) ? side[c][i] : 0.0f);
+            const auto d = kDry[c].next (in0[c]), s = kSide[c].next (whole (side[c][i]));
             v += d * d; b += s * s;
         }
         loudVoice += slow * (v - loudVoice);
         loudSide  += slow * (b - loudSide);
         dryNow += v;
         // the ring of the moving filter: voice in the real part, the other side in the imaginary part
-        ring[(size_t) ringAt] = { 0.5f * (in0[0] + in0[1]), std::isfinite (side[0][i] + side[1][i]) ? 0.5f * (side[0][i] + side[1][i]) : 0.0f };
+        ring[(size_t) ringAt] = { 0.5f * (in0[0] + in0[1]), 0.5f * (whole (side[0][i]) + whole (side[1][i])) };
         ringAt = (ringAt + 1) & (size - 1);
         if (--untilHop == 0) { untilHop = hop; analyse(); }
     }
@@ -270,19 +265,37 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
     const auto cutAim = want[cLowCut] > kNoCut + 0.5f && want[cCleanOn] > 0.5f && ! onBeat ? 1.0f : 0.0f;
     if (cutMix > 0 || cutAim > 0)
     {
-        if (juce::exactlyEqual (cutMix, 0.0f)) for (auto& f : cut) f.clear();
+        static constexpr float q[4][4] { { 0.7071f }, { 0.5412f, 1.3066f }, { 0.5176f, 0.7071f, 1.9319f }, { 0.5098f, 0.6013f, 0.9f, 2.5629f } };       // Butterworth
+        const auto stages = juce::jlimit (1, 4, 1 + juce::roundToInt (want[cCutSlope]));
+        const bool begun = ! juce::exactlyEqual (cutMix, 0.0f);
         if (cutAim > 0) cutHz = juce::jmax (30.0f, now (cLowCut));
         const auto g = warpHz (rate, cutHz);
-        cut[0].highPass (g, 0.5412f); cut[1].highPass (g, 1.3066f);                          // 24 dB per octave, Butterworth
+        const auto turn = 1 - std::exp ((float) -n / (0.01f * (float) rate));
+        for (int k = 0; k < 4; ++k)
+        {
+            const auto t = (size_t) k;
+            if (k < stages && (! begun || juce::exactlyEqual (cutPart[t], 0.0f))) { cut[t].clear(); cutQ[t] = q[stages - 1][k]; }
+            if (! begun) cutPart[t] = k < stages ? 1.0f : 0.0f;
+            if (k < stages) { cutQ[t] += turn * (q[stages - 1][k] - cutQ[t]); if (std::abs (cutQ[t] - q[stages - 1][k]) < 1e-4f) cutQ[t] = q[stages - 1][k]; }
+            if (k < stages || cutPart[t] > 0) cut[t].highPass (g, cutQ[t]);
+        }
         const auto move = perSample (8);
         for (int i = 0; i < n; ++i)
         {
             cutMix += move * (cutAim - cutMix);
             if (std::abs (cutMix - cutAim) < 1e-4f) cutMix = cutAim;
+            std::array<float, 2> y { x[0][i], x[channels - 1][i] };
+            for (int k = 0; k < 4; ++k)
+            {
+                auto& heard = cutPart[(size_t) k];
+                const auto to1 = k < stages ? 1.0f : 0.0f;
+                if (heard <= 0 && to1 <= 0) continue;
+                if (! juce::exactlyEqual (heard, to1)) { heard += move * (to1 - heard); if (std::abs (heard - to1) < 1e-4f) heard = to1; }
+                for (size_t c = 0; c < (size_t) channels; ++c) { const auto f = cut[(size_t) k].next (y[c], c); y[c] = heard >= 1 ? f : y[c] + heard * (f - y[c]); }
+            }
             for (int c = 0; c < channels; ++c)
             {
-                const auto y = cut[1].next (cut[0].next (x[c][i], (size_t) c), (size_t) c);
-                x[c][i] += cutMix * (y - x[c][i]);
+                x[c][i] += cutMix * (y[(size_t) c] - x[c][i]);
             }
         }
     }
@@ -438,8 +451,9 @@ void Chain::step (float* const* x, int channels, const float* const* side, int n
         if (juce::exactlyEqual (knob.now, 0.0f) && juce::exactlyEqual (knob.before, 0.0f)) { toneRuns[t] = false; continue; }
         if (! toneRuns[t]) tone[t].clear();
         toneRuns[t] = true;
-        const auto g = warpHz (rate, t == 0 ? 220.0f : t == 1 ? 3500.0f : 9000.0f);
-        const auto turn = [&] (float db) { if (t == 0) tone[t].bell (g, 0.7f, db); else if (t == 1) tone[t].bell (g, 0.8f, db); else tone[t].highShelf (g, 0.6f, db); };
+        const auto shape = shapeOf ((Control) (cBody + (int) t));
+        const auto g = warpHz (rate, now (shape.hz)), q = now (shape.steep);
+        const auto turn = [&] (float db) { if (t < 2) tone[t].bell (g, q, db); else tone[t].highShelf (g, q, db); };
         const bool moves = ! juce::exactlyEqual (knob.now, knob.before);
         if (! moves) turn (knob.now);
         for (int i = 0; i < n; ++i)
@@ -715,17 +729,27 @@ void Chain::widen (float* const* x, int channels, int n) noexcept
 }
 
 //============================================================================== reverb and echo
+void Chain::emptySpace() noexcept
+{
+    for (auto& l : smear) l.forget();
+    for (auto& l : tail) l.forget();
+    for (auto& l : echo) l.forget();
+    ahead.forget();
+    damp = {}; echoDamp = echoCut = {}; wetCut = wetDamp = spaceEnv = spaceLevel = 0; wobble = 0;
+    echoNow = echoNext = echoFade = 0; spaceRuns = false;
+}
+
 void Chain::space (float* const* x, int channels, int n) noexcept
 {
     const auto reverb = to[cReverb].now, repeats = to[cEcho].now;
     const bool feeds = reverb > 0 || repeats > 0 || to[cReverb].before > 0 || to[cEcho].before > 0;
-    spaceIdle = feeds ? 0 : juce::jmin (1 << 30, spaceIdle + n);
     if (! feeds)                                                // the amounts have glided to zero: nothing is heard, so nothing needs to run
     {
         doing[(size_t) Module::space] = 0;
-        spaceLevel = 0;
+        if (spaceRuns) emptySpace();                            // or what rang at that moment would come back when it is turned up again
         return;
     }
+    spaceRuns = true;
     const auto perSample = [this] (float ms) { return share (rate, ms); };
 
     static constexpr float beats[] { 0, 0.25f, 0.5f, 0.75f, 1, 1.5f, 2 };
@@ -823,8 +847,8 @@ float toneDb (const Settings& s, float hz)
     const auto shelf = [hz] (float at, float q, float db) { const auto a = std::pow (10.0f, db / 40), k = std::sqrt (a) / q; const std::complex<float> p (0, hz / at);
                                                             return 20 * std::log10 (std::abs (a * (a * p * p + k * p + 1.0f) / (p * p + k * p + a))); };
     float db = 0;
-    if (s[cToneOn] > 0.5f) db += bell (220, 0.7f, s[cBody]) + bell (3500, 0.8f, s[cPresence]) + shelf (9000, 0.6f, s[cAir]);
-    if (s[cCleanOn] > 0.5f && s[cLowCut] > kNoCut + 0.5f) { const auto r = juce::jmax (30.0f, s[cLowCut]) / hz; db -= 10 * std::log10 (1 + std::pow (r, 8.0f)); }
+    if (s[cToneOn] > 0.5f) db += bell (s[cBodyHz], s[cBodyQ], s[cBody]) + bell (s[cPresenceHz], s[cPresenceQ], s[cPresence]) + shelf (s[cAirHz], s[cAirQ], s[cAir]);
+    if (s[cCleanOn] > 0.5f && s[cLowCut] > kNoCut + 0.5f) { const auto r = juce::jmax (30.0f, s[cLowCut]) / hz; db -= 10 * std::log10 (1 + std::pow (r, 4.0f * (1 + std::round (s[cCutSlope])))); }
     return db;
 }
 
@@ -833,10 +857,12 @@ juce::String controlText (Control c, float v)
     if (c == cRole) return v > 0.5f ? "The beat" : "The voice";
     if (isSwitch (c)) return v > 0.5f ? "On" : "Off";
     if (c == cEchoTime) return kEchoTimes[(size_t) juce::jlimit (0, 6, juce::roundToInt (v))];
+    if (c == cCutSlope) return kSlopes[(size_t) juce::jlimit (0, 3, juce::roundToInt (v))];
     if ((c == cLowCut || c == cWideLow) && v <= kNoCut + 0.5f) return "Off";
     if (c == cWidth) return (v >= 0.5f ? "+" : "") + juce::String (juce::roundToInt (v)) + "%";
     const juce::String unit (kControlInfo[(size_t) c].unit);
     if (unit == "Hz") return v >= 1000 ? juce::String (v / 1000, 1) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz";
+    if (unit == "Q")  return "Q " + juce::String (v, v < 0.995f ? 2 : 1);
     if (unit == "%")  return juce::String (juce::roundToInt (v)) + "%";
     if (unit == "s")  return juce::String (v, 1) + " s";
     if (unit == "dB") return (v > 0.04f ? "+" : "") + juce::String (std::abs (v) < 0.05f ? 0.0f : v, 1) + " dB";

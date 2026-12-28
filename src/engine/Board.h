@@ -11,6 +11,8 @@ namespace vl
 class Board : public Studio
 {
 public:
+    static constexpr int kMostState = 1 << 28;                  // bytes of a project or preset that are read. Far more than is ever written: some plug-ins keep tens of megabytes
+
     Board (juce::AudioProcessor&, const Chain&);
 
     Settings read() const noexcept;                             // any thread
@@ -18,6 +20,7 @@ public:
 
     void prepare (double sampleRate);                           // these three: under the processor's lock
     void add (const float* const* voice, const float* const* beat, int numSamples);
+    std::atomic<bool> songRuns { false };                       // any thread. When the song stops, learning is done
     juce::var toVar();
     void fromVar (const juce::var&);                            // message thread, without the lock. Anything missing goes to neutral
 
@@ -34,7 +37,7 @@ public:
     void  copySide() override;
     std::vector<PresetInfo> presets() override;
     void  loadPreset (int) override;
-    void  savePreset (const juce::String&) override;
+    bool  savePreset (const juce::String&, bool replace = false) override;
 
     // Set by the processor: the plug-ins behind the tools, with their settings and what was learned. A preset of yours carries them
     std::function<juce::var()> guests;
@@ -69,7 +72,8 @@ private:
     juce::CriticalSection ears;
     PowerMeter meter;
     std::deque<Powers> hops, recent, sung;
-    bool even = false;
+    std::vector<Powers> lesson;                                 // everything sung since learning began
+    bool even = false, ranOnce = false;                         // ranOnce: the song ran while learning
     std::atomic<bool> learning { false }, learned { false };
     double rate = 0;
 };

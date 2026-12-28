@@ -23,7 +23,7 @@ public:
     // Audio thread, in this order for each piece of at most kMost samples. No waiting, no memory
     static constexpr int kMost = 512;
     void before (float* const* voice, int channels, int numSamples, Settings&, Chain::Help&) noexcept;      // Settings: takes out what the guests do
-    void rest() noexcept                                        { lastPiece = juce::Time::getMillisecondCounter(); rig = rigs.look(); fresh = true; }        // instead of the other two, when bypassed
+    void rest (int numSamples) noexcept;                        // instead of the other two, when bypassed
     void after (float* const* voice, int channels, int numSamples, Chain&) noexcept;
     void wait (float* const* sounds, int count, int numSamples) noexcept;          // as late as the guests make the voice. Up to 8 sounds, always the same ones
     int  late() const noexcept                                  { return rig != nullptr ? rig->late : 0; }
@@ -41,6 +41,7 @@ public:
     std::function<float (Control)> dial;
     std::function<void (Control, float)> turn;
 
+    void keepUp();                                              // message thread, now and then: the EQ follows a place or a steepness that was changed
     bool settled();                                             // nothing is being loaded, learned or changed: for the tests
     void put (int seat, std::unique_ptr<juce::AudioPluginInstance>);        // for the tests
 
@@ -72,6 +73,8 @@ private:
     void take (Guest&) noexcept;
     void play (Guest&, float* const* x, int channels, int n, float in, float out, bool wants, float shows, const float* const* wetOnly) noexcept;
     void hold (Guest&, const Mapping&, size_t part, float at) noexcept;
+    void ringOut (Guest&, int n) noexcept;
+    Settings dials() const;
 
     juce::AudioProcessor& owner;
     juce::SharedResourcePointer<PlugInList> list;
@@ -84,12 +87,13 @@ private:
     std::atomic<float> progress { 0 };
     std::atomic<bool> hush { false }, hushed { false };
     std::atomic<juce::uint32> lastPiece { 0 };
-    juce::uint32 hushSince = 0;
+    juce::uint32 hushSince = 0, stillSince = 0;
+    Settings seen {}, shape = neutral();                        // shape: what the learning thread learns for
     juce::CriticalSection saved; juce::var lastSaved, pending;  // for threads that are not the message thread
 
     // audio thread
     Rig* rig = nullptr;
-    std::array<float, kControls> now {};
+    std::array<float, kControls> now {}, given {};              // given: how much of an EQ control the guest does. 0 while its place or steepness is not the one that was learned
     bool fresh = true;
     float hushGain = 1, voiceAt = -20, reverbEnv = 0, spaceLoud = 0, rideNow = 0, essNow = 0;
     juce::AudioBuffer<float> line, sent; int lineAt = 0;        // waiting sounds

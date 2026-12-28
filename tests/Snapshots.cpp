@@ -64,7 +64,7 @@ struct MadeUpCoach : Coach
     void singing()
     {
         l.hostPlaying = l.voiceHeard = l.beatArrived = l.singing = l.overKnown = true;
-        l.voiceLufs = -21; l.beatLufs = -18.5f; l.voicePeakDb = -7; l.voiceOverBeatDb = -2.6f;
+        l.voiceLufs = -21; l.beatLufs = -18.5f; l.voicePeakDb = -7; l.voiceOverBeatDb = -2.6f; l.sungBeatLufs = -18.5f;
         l.voice = l.before = madeUpVoice (0); l.beat = madeUpBeat (0);
         for (int i = 0; i < kBands; ++i) l.before[(size_t) i] += hump (ui::hzOf (i), 330, 5, 0.4f) - hump (ui::hzOf (i), 5000, 4, 0.8f);
     }
@@ -109,6 +109,9 @@ struct MadeUpCoach : Coach
     void undo() override             { log.add ("undo"); c.round = juce::jmax (1, c.round - 1); }
     void useResult (bool use) override { log.add (use ? "use" : "take off"); c.result.inUse = use; l.gainDb = use ? c.result.changeDb : 0; }
     void setGain (float db) override { log.add ("gain " + juce::String (db, 1)); l.gainDb = db; }
+    void want (float db) override    { log.add ("want " + juce::String (db, 1)); l.wantedDb = db; }
+    void match (bool use) override   { log.add (use ? "match" : "unmatch"); const auto by = use ? *l.wantedDb - l.voiceOverBeatDb : -l.gainDb; l.gainDb += by; l.voiceOverBeatDb += by; l.matched = use; }
+    void setFaders (std::optional<float> v, std::optional<float> b) override { l.voiceFader = v; l.beatFader = b; if (b) l.overKnown = true; }
     void loadReference (const juce::File& f) override { log.add ("load " + f.getFileName()); addReference (false); }
     void clearReference() override   { log.add ("clear"); r = {}; }
 
@@ -125,13 +128,14 @@ struct MadeUpStudio : Studio
     StudioLive l;
     juce::StringArray log;
     int open = 0;                                           // moves begun and not ended
+    std::array<int, kControls> opened {};
     std::vector<PresetInfo> list { { "Untouched", "Everything at rest.", false }, { "Tidy take", "Rumble and room held back.", false }, { "Mine", "Yours", true } };
 
     StudioLive studio() override                    { return l; }
     float value (Control c) const override          { return s[(size_t) c]; }
-    void beginMove (Control c) override             { ++open; log.add (juce::String ("begin ") + kControlInfo[(size_t) c].id); }
-    void setValue (Control c, float v) override     { expect (open == 1, "a value moves outside a move"); s[(size_t) c] = v; }
-    void endMove (Control c) override               { --open; log.add (juce::String ("end ") + kControlInfo[(size_t) c].id); l.canUndo = true; }
+    void beginMove (Control c) override             { ++open; ++opened[(size_t) c]; log.add (juce::String ("begin ") + kControlInfo[(size_t) c].id); }
+    void setValue (Control c, float v) override     { expect (opened[(size_t) c] == 1, "a value moves outside a move"); s[(size_t) c] = v; }
+    void endMove (Control c) override               { --open; --opened[(size_t) c]; log.add (juce::String ("end ") + kControlInfo[(size_t) c].id); l.canUndo = true; }
     void hearAs (Hearing h) override                { l.hearing = h; }
     void learn (bool start) override                { l.learning = start ? 0.4f : -1.0f; }
     void undoMove() override                        { log.add ("undo"); l.canRedo = true; }
@@ -140,7 +144,7 @@ struct MadeUpStudio : Studio
     void copySide() override                        { log.add ("copy"); l.sidesDiffer = false; }
     std::vector<PresetInfo> presets() override      { return list; }
     void loadPreset (int i) override                { l.preset = list[(size_t) i].name; log.add ("preset " + juce::String (i)); }
-    void savePreset (const juce::String& n) override { log.add ("save " + n); }
+    bool savePreset (const juce::String& n, bool replace) override { if (n == "Taken" && ! replace) return false; log.add ((replace ? "replace " : "save ") + n); return true; }
 
     void working()
     {
@@ -376,8 +380,10 @@ static std::vector<State> allStates()
         { "02_no_voice",        [] (MadeUpCoach& c) { c.singing(); c.l.voiceHeard = c.l.singing = c.l.overKnown = false; }, {}, 9000 },
         { "03_no_beat",         [] (MadeUpCoach& c) { c.singing(); c.l.beatArrived = c.l.overKnown = false; }, {}, 4200 },
         { "03_beat_by_copy",    [] (MadeUpCoach& c) { c.singing(); c.l.beatByCopy = true; c.l.overKnown = false; }, {}, 4200 },
+        { "03_beat_by_copy_faders", [] (MadeUpCoach& c) { c.singing(); c.l.beatByCopy = true; c.l.voiceFader = -3.0f; c.l.beatFader = -6.5f; c.l.wantedDb = 1.0f; }, {}, 4200 },
         { "04_listening",       [] (MadeUpCoach& c) { c.singing(); c.l.overKnown = false; }, {} },
         { "05_live",            [] (MadeUpCoach& c) { c.singing(); }, {} },
+        { "05_live_wanted",     [] (MadeUpCoach& c) { c.singing(); c.addReference (true); c.l.wantedDb = -0.5f; c.l.matched = true; }, {} },
         { "05_live_raw",        [] (MadeUpCoach& c) { c.singing(); for (auto& v : c.l.voice) v -= 14.0f; c.l.voiceOverBeatDb = -16.6f; }, {} },
         { "06_live_gain",       [] (MadeUpCoach& c) { c.singing(); c.l.gainDb = 2.5f; c.l.voiceOverBeatDb = 0.2f; for (auto& v : c.l.voice) v += 6; }, {} },
         { "07_warning",         [] (MadeUpCoach& c) { c.singing(); c.l.warnings = { { Fault::noise, 31, 0 } }; }, {} },
@@ -454,8 +460,10 @@ static void studioByHand (const juce::File& folder)
         static const char* open[] { "Open Clean", "Open Smooth", "Open De-ess", "Open Ride", "Open Press", "Open Tone", "Open Warm", "Open Uncover", "Open Wide", "Open Space" };
         click (host, open[(int) info.module], true);
         run (700);                                          // until the knobs have swung to their seats
-        ui::Knob* dial = nullptr;
-        for (auto* child : host.view.getChildren()) if (auto* k = dynamic_cast<ui::Knob*> (child); k != nullptr && k->isVisible() && k->which == c) dial = k;
+        const auto shown = [&host] (int which) { for (auto* child : host.view.getChildren()) if (auto* k = dynamic_cast<ui::Knob*> (child); k != nullptr && k->isVisible() && k->which == which) return k; return (ui::Knob*) nullptr; };
+        if (const auto band = bandOf ((Control) c); band != c)          // the two knobs for place and steepness follow the control that was touched last
+            if (auto* owner = shown (band)) { const juce::Point<float> on ((float) owner->getX() + 22, (float) owner->getBounds().getCentreY()); mouse (host, on, false); mouse (host, on, true); mouse (host, on, false); run (700); }
+        auto* dial = shown (c);
         expect (dial != nullptr, juce::String ("no dial for ") + info.name);
         if (dial == nullptr) continue;
         const auto at = juce::Point<float> ((float) dial->getX() + 22, (float) dial->getBounds().getCentreY());
@@ -488,6 +496,28 @@ static void studioByHand (const juce::File& folder)
         const auto c = ui::ToneLine::points[(size_t) p];
         expect (p == 0 ? s.s[(size_t) c] > 60 : p == 4 ? s.s[(size_t) c] > 6000 : s.s[(size_t) c] > 3, juce::String (kControlInfo[(size_t) c].name) + " cannot be dragged on the line: " + juce::String (s.s[(size_t) c]));
         expect (s.open == 0, "the line leaves a move open");
+        const auto shape = shapeOf (c);
+        if (shape.steep == kControls) continue;
+        const auto point = [&] { return line->placeOf (p) + line->getPosition().toFloat(); };
+        if (shape.hz != c)
+        {
+            const auto was = s.s;
+            const auto at = point();
+            mouse (host, at, false); mouse (host, at, true); mouse (host, at.translated (-30, 1), true); mouse (host, at.translated (-60, 2), true); mouse (host, at.translated (-60, 2), false); run (80);
+            expect (s.s[shape.hz] < was[shape.hz] * 0.8f && juce::exactlyEqual (s.s[(size_t) c], was[(size_t) c]), juce::String (kControlInfo[(size_t) c].name) + ": sideways must move the frequency and nothing else");
+            expect ([&] { for (auto* child : host.view.getChildren()) if (auto* k = dynamic_cast<ui::Knob*> (child); k != nullptr && k->isVisible() && k->which == shape.hz) return true; return false; }(), "its frequency knob does not show");
+        }
+        const auto was = s.s[shape.steep];
+        const auto at = point();
+        juce::MouseWheelDetails up {}; up.deltaY = 0.24f;
+        host.peer().handleMouseWheel (juce::MouseInputSource::InputSourceType::mouse, at, juce::Time::currentTimeMillis(), up); run (80);
+        expect (s.s[shape.steep] > was * 1.1f, juce::String (kControlInfo[(size_t) c].name) + ": the wheel does not make it steeper");
+        run (600);
+        expect (s.open == 0, "the wheel leaves a move open");
+        save (folder, picture (host.window), "67_studio_point_" + juce::String (p));
+        for (int i = 0; i < 2; ++i) { mouse (host, at, true); mouse (host, at, false); } run (80);
+        expect (juce::exactlyEqual (s.s[(size_t) c], kControlInfo[(size_t) c].usual) && juce::exactlyEqual (s.s[shape.hz], kControlInfo[(size_t) shape.hz].usual) && juce::exactlyEqual (s.s[shape.steep], kControlInfo[(size_t) shape.steep].usual) && s.open == 0,
+                juce::String (kControlInfo[(size_t) c].name) + ": a double-click does not bring everything back");
     }
 
     click (host, "Press on", true);         expect (s.s[cPressOn] < 0.5f, "a module cannot be switched off");
@@ -519,6 +549,14 @@ static void studioByHand (const juce::File& folder)
         click (host, "Preset: Tidy take"); key (host, juce::KeyPress (juce::KeyPress::endKey)); key (host, juce::KeyPress (juce::KeyPress::returnKey));
         auto* name = dynamic_cast<juce::TextEditor*> (find (host.view, "Name for these settings"));
         expect (name != nullptr, "settings cannot be saved from the list");
+        if (name != nullptr)
+        {
+            name->setText ("Taken"); key (host, juce::KeyPress (juce::KeyPress::returnKey)); run (100);
+            save (folder, picture (host.window), "50_studio_replace");
+            expect (name->isVisible() && ! s.log.contains ("replace Taken"), "a preset of the same name is replaced without a question");
+            key (host, juce::KeyPress (juce::KeyPress::returnKey)); expect (s.log[s.log.size() - 1] == "replace Taken" && ! name->isVisible(), "Enter does not answer the question");
+            click (host, "Preset: Tidy take"); key (host, juce::KeyPress (juce::KeyPress::endKey)); key (host, juce::KeyPress (juce::KeyPress::returnKey));
+        }
         if (name != nullptr) { name->setText ("My voice"); key (host, juce::KeyPress (juce::KeyPress::returnKey)); expect (s.log[s.log.size() - 1] == "save My voice" && ! name->isVisible(), "saving a preset"); }
     }
 
@@ -680,6 +718,11 @@ static void mouseOnly()
     click (host, "Use this level");             expect (coach.c.result.inUse && coach.l.gainDb > 2, "use does not use");
     click (host, "Undo");                       expect (! coach.c.result.inUse, "undo does not take it off");
     click (host, "Use this level"); click (host, "Done");   expect (coach.c.step == Step::live, "done does not go home");
+    coach.l.gainDb = 0; coach.want (1); run (300);
+    click (host, "Match: move the voice to the level you want");  expect (last() == "match" && std::abs (coach.l.voiceOverBeatDb - 1) < 0.01f, "Match does not match");
+    run (300); click (host, "Undo Match");      expect (last() == "unmatch", "Match cannot be taken back");
+    if (auto* f = dynamic_cast<juce::TextEditor*> (find (host.view, "Your voice's fader in your DAW, in dB")); f != nullptr) { f->grabKeyboardFocus(); f->setText ("-4,5"); key (host, juce::KeyPress (juce::KeyPress::returnKey)); expect (coach.l.voiceFader && std::abs (*coach.l.voiceFader + 4.5f) < 0.01f, "a typed fader is not taken"); }
+    else expect (false, "no place to type the fader");
     coach.l.gainDb = 2.5f; run (80);
     click (host, "Reset the voice level");      expect (last() == "gain 0.0", "reset does not reset");
     click (host, "Start the ear check"); click (host, "Leave the check");       expect (coach.c.step == Step::live, "leave does not leave");

@@ -36,6 +36,12 @@ struct Guest : juce::AudioPluginInstance
         if (kind == 7) { add ("Colour", 0.5f, plain); add ("Spread", 0, plain); }
         if (kind == 9) { add ("Voices", 0.5f, plain); add ("Pitch", 0.5f, plain); }
         if (kind == 8) add ("Width", 0.5f, plain);
+        if (kind == 10)
+        {
+            const auto hz = [] (float v) { return juce::String (800 * std::pow (10.0f, v), 0) + " Hz"; };
+            add ("Low Cut Freq", 0, [] (float v) { return juce::String (20 * std::pow (25.0f, v), 0) + " Hz"; }); add ("Low Cut Slope", 0, [] (float v) { return juce::String (12 * (1 + juce::roundToInt (v * 3))) + " dB/oct"; });
+            add ("Band Gain", 0.5f, db (15)); add ("Band Freq", 0.5f, hz); add ("Band Q", 0.3f, [] (float v) { return juce::String (0.3f * std::pow (20.0f, v), 2); });
+        }
         setLatencySamples (late());
     }
     int late() const                                                    { return kind == 1 ? 300 : kind == 3 ? 64 : kind == 7 ? 100 : 0; }
@@ -44,7 +50,7 @@ struct Guest : juce::AudioPluginInstance
     const juce::String getName() const override                         { return names[kind]; }
     void fillInPluginDescription (juce::PluginDescription& d) const override
     {
-        d.name = getName(); d.manufacturerName = "Nobody"; d.pluginFormatName = "VST3"; d.fileOrIdentifier = "C:/nowhere/" + getName() + ".vst3"; d.uniqueId = 100 + kind; d.category = kind < 2 ? "Fx|EQ" : "Fx|Dynamics";
+        d.name = getName(); d.manufacturerName = "Nobody"; d.pluginFormatName = "VST3"; d.fileOrIdentifier = "C:/nowhere/" + getName() + ".vst3"; d.uniqueId = 100 + kind; d.category = kind < 2 || kind == 10 ? "Fx|EQ" : "Fx|Dynamics";
     }
     void prepareToPlay (double r, int) override                         { rate = r; waits.setSize (2, late() + 1); waits.clear(); at = 0; loud = 0; for (auto& c : echo) for (auto& e : c) e.assign ((size_t) (0.05 * r) + 1, 0.0f); ring = {}; for (auto& c : f) for (auto& x : c) x.reset(); }
     void releaseResources() override {}
@@ -63,6 +69,15 @@ struct Guest : juce::AudioPluginInstance
                 }
                 else { f[c][0].setCoefficients (C::makeLowShelf (rate, 180, 0.5, gain (0, 10))); f[c][1].setCoefficients (C::makeHighShelf (rate, 7000, 0.5, gain (1, 18))); }
                 for (size_t i = 0; i < (kind == 0 ? 4u : 2u); ++i) f[c][i].processSamples (b.getWritePointer ((int) c), n);
+            }
+        if (kind == 10)                                         // one band that goes anywhere, and a low cut in four steps
+            for (size_t c = 0; c < 2; ++c)
+            {
+                static constexpr double q[4][4] { { 0.7071 }, { 0.5412, 1.3066 }, { 0.5176, 0.7071, 1.9319 }, { 0.5098, 0.6013, 0.9, 2.5629 } };
+                const auto stages = 1 + juce::roundToInt (knobs[1]->now * 3);
+                for (int s = 0; s < stages; ++s) { cuts[c][(size_t) s].setCoefficients (C::makeHighPass (rate, 20 * std::pow (25.0, (double) knobs[0]->now), q[stages - 1][s])); cuts[c][(size_t) s].processSamples (b.getWritePointer ((int) c), n); }
+                f[c][0].setCoefficients (C::makePeakFilter (rate, 800 * std::pow (10.0, (double) knobs[3]->now), 0.3 * std::pow (20.0, (double) knobs[4]->now), gain (2, 15)));
+                f[c][0].processSamples (b.getWritePointer ((int) c), n);
             }
         if (kind == 2 || kind == 3)
             for (int i = 0; i < n; ++i)
@@ -113,7 +128,8 @@ struct Guest : juce::AudioPluginInstance
                 for (int c = 0; c < 2; ++c) { waits.setSample (c, at, b.getSample (c, i)); b.setSample (c, i, waits.getSample (c, (at + 1) % waits.getNumSamples())); }
                 at = (at + 1) % waits.getNumSamples();
             }
-        if (broken) for (int c = 0; c < 2; ++c) b.setSample (c, 0, std::numeric_limits<float>::quiet_NaN());
+        if (broken) for (int c = 0; c < 2; ++c) juce::FloatVectorOperations::fill (b.getWritePointer (c), std::numeric_limits<float>::quiet_NaN(), n);
+        if (trial) { if (clock % (45 * 48000) < 5 * 48000) b.clear(); clock += n; }
     }
     using AudioPluginInstance::processBlock;
     double getTailLengthSeconds() const override                        { return 0; }
@@ -126,15 +142,17 @@ struct Guest : juce::AudioPluginInstance
     void setCurrentProgram (int) override {}
     const juce::String getProgramName (int) override                    { return {}; }
     void changeProgramName (int, const juce::String&) override {}
-    void getStateInformation (juce::MemoryBlock& m) override            { for (auto* k : knobs) { const float v = k->now; m.append (&v, sizeof (v)); } }
+    void getStateInformation (juce::MemoryBlock& m) override            { for (auto* k : knobs) { const float v = k->now; m.append (&v, sizeof (v)); } if (extra.getSize() > 0) m.append (extra.getData(), extra.getSize()); }
     void setStateInformation (const void* d, int size) override         { for (size_t i = 0; i < knobs.size() && (i + 1) * 4 <= (size_t) size; ++i) knobs[i]->now = static_cast<const float*> (d)[i]; }
 
-    static constexpr const char* names[] { "Clear EQ", "Old EQ", "Fast Comp", "Slow Comp", "Lamp", "Tube Thing", "Big Hall", "Side Opener", "Side Scaler", "Two Voices" };
+    static constexpr const char* names[] { "Clear EQ", "Old EQ", "Fast Comp", "Slow Comp", "Lamp", "Tube Thing", "Big Hall", "Side Opener", "Side Scaler", "Two Voices", "Moving EQ" };
     const int kind;
-    bool broken = false;
+    std::atomic<bool> broken { false };
+    bool trial = false; juce::int64 clock = 0;                  // silent for 5 s in every 45 s
+    juce::MemoryBlock extra;                                    // what it keeps besides its controls: a room, a sample
     std::vector<Knob*> knobs;
     double rate = 48000;
-    std::array<std::array<juce::IIRFilter, 4>, 2> f;
+    std::array<std::array<juce::IIRFilter, 4>, 2> f, cuts;
     juce::AudioBuffer<float> waits; int at = 0; float loud = 0;
     std::array<std::array<std::vector<float>, 4>, 2> echo; std::array<std::array<size_t, 4>, 2> ring {};
 };

@@ -15,9 +15,11 @@ float furthest (const Curve48& a, const Curve48& b)             { float d = 0; f
 float power (const Curve48& c)                                  { float s = 0; for (auto x : c) s += x * x; return s; }
 }
 
-float Bench::wanted (Control c, float value, int band)
+float Bench::wanted (Control c, float value, int band) const
 {
-    auto s = neutral();
+    auto s = shape;
+    for (const auto k : kEqControls) s[(size_t) k] = kControlInfo[(size_t) k].usual;
+    s[cRole] = 0; s[cCleanOn] = s[cToneOn] = 1;
     s[(size_t) c] = value;
     return juce::jmax (kDeep, toneDb (s, shapeHz (band)));
 }
@@ -206,6 +208,12 @@ Mapping Bench::learnCut (const std::vector<int>& free, std::vector<bool>& taken)
         const auto name = knobs[k]->getName (60).toLowerCase();
         std::vector<int> also; std::vector<float> stands;
         const auto was = knobs[k]->getValue();
+        const auto steepen = [&] (int slope)                    // the first step that is steep enough
+        {
+            const auto steep = 12 * (1 + std::round (shape[cCutSlope]));
+            for (int i = 0; i <= 60; ++i) if (knobs[slope]->getText ((float) i / 60, 40).getFloatValue() >= steep) { set (slope, (float) i / 60); break; }
+        };
+        static constexpr std::initializer_list<const char*> cuts { "hp", "high pass", "highpass", "low cut", "lowcut", "locut", "lo cut" };
         if (has (name, { "shape", "type" }))                    // a band that can be made into a low cut: the pitch is its neighbour
         {
             float cut = -1;
@@ -221,13 +229,18 @@ Mapping Bench::learnCut (const std::vector<int>& free, std::vector<bool>& taken)
             }
             if (pitch < 0) continue;
             set (k, cut);
-            if (slope >= 0) for (int i = 0; i <= 60; ++i) if (knobs[slope]->getText ((float) i / 60, 40).getFloatValue() >= 24) { set (slope, (float) i / 60); break; }
+            if (slope >= 0) steepen (slope);
             also = { k }; stands = { cut };
             if (slope >= 0) { also.push_back (slope); stands.push_back (knobs[slope]->getValue()); }
             k = pitch;
         }
-        else if (! has (name, { "hp", "high pass", "highpass", "low cut", "lowcut", "locut", "lo cut" })) continue;
-        else set (k, 1);
+        else if (! has (name, cuts) || has (name, { "slope" })) continue;
+        else
+        {
+            for (auto q : free)
+                if (const auto n = knobs[q]->getName (60).toLowerCase(); has (n, cuts) && has (n, { "slope" }) && ! taken[(size_t) q]) { steepen (q); also = { q }; stands = { knobs[q]->getValue() }; break; }
+            set (k, 1);
+        }
 
         constexpr int places = 40;
         std::array<Curve48, places + 1> seen;
@@ -394,15 +407,59 @@ Learned Bench::learnEq()
         for (auto k : m.knob) taken[(size_t) k] = true;
         std::erase_if (open, [&] (auto& o) { return o.place == whose.place && o.side == whose.side; });
     }
-    for (size_t t = 1; t < 4; ++t)                              // a direction the plug-in cannot do: its controls rest, and VocalLens does it all
-        if (of[t].works())
-        {
-            auto& r = of[t].rows;
-            if (! done[t][0]) { auto rest = r.front(); rest.at = -12; rest.curve = {}; r.insert (r.begin(), rest); }
-            if (! done[t][1]) { auto rest = r.back(); rest.at = 12; rest.curve = {}; r.push_back (rest); }
-        }
-    for (size_t t = 0; t < 4; ++t) if (of[t].works()) e.parts.push_back ({ kEqControls[t], std::move (of[t]) });
+    for (size_t t = 1; t < 4; ++t) if (of[t].works()) rests (of[t], done[t][0], done[t][1]);
+    for (size_t t = 0; t < 4; ++t) if (of[t].works()) { e.parts.push_back ({ kEqControls[t], std::move (of[t]) }); e.parts.back().learnedFor (shape); }
+    for (auto& p : e.parts)
+        if (Learned::Part usual { p.control, {} }; usual.learnedFor (neutral()), ! usual.fits (shape) && p.map.miss > kMatches) { p.tried = p.wants (shape); p.shape = { -1, -1 }; }        // moved, and out of its reach
     return e;
+}
+
+// A direction the plug-in cannot do: its controls rest, and VocalLens does it all
+void Bench::rests (Mapping& m, bool cuts, bool boosts)
+{
+    auto& r = m.rows;
+    if (! cuts)   { auto rest = r.front(); rest.at = -12; rest.curve = {}; r.insert (r.begin(), rest); }
+    if (! boosts) { auto rest = r.back(); rest.at = 12; rest.curve = {}; r.push_back (rest); }
+}
+
+void Bench::reshape (Learned& l)
+{
+    for (auto& p : l.parts) p.map.look (p.control == cLowCut ? kNoCut : 0.0f, [&] (int k, float v) { set (k, v); });
+    flat = response();
+    for (auto& p : l.parts)
+    {
+        if (stop || p.fits (shape)) continue;
+        Mapping m;
+        const auto& was = p.map;
+        if (p.control == cLowCut)
+        {
+            std::vector<bool> taken ((size_t) knobs.size(), false);
+            m = learnCut (was.knob, taken);
+        }
+        else
+        {
+            std::vector<int> helpers;
+            for (size_t k = 0; k < was.knob.size(); ++k) if (was.steps[k]) helpers.push_back (was.knob[k]);
+            const auto rest = std::min_element (was.rows.begin(), was.rows.end(), [] (auto& a, auto& b) { return std::abs (a.at) < std::abs (b.at); });
+            std::array<bool, 2> done {};
+            for (const int side : { 1, 0 })
+            {
+                const auto& far = side ? was.rows.back() : was.rows.front();
+                size_t mover = was.knob.size();
+                for (size_t k = 0; k < was.knob.size(); ++k) if (! was.steps[k] && std::abs (far.value[k] - rest->value[k]) > 1e-3f && (mover == was.knob.size() || std::abs (far.value[k] - rest->value[k]) > std::abs (far.value[mover] - rest->value[mover]))) mover = k;
+                if (mover == was.knob.size() || stop) continue;
+                const auto f = fit (p.control, side ? 1.0f : -1.0f, was.knob[mover], rest->value[mover], far.value[mover] > rest->value[mover] ? 1.0f : 0.0f, helpers);
+                if (f.miss > 0.75f) continue;
+                rows (m, p.control, side ? 1.0f : -1.0f, f);
+                done[(size_t) side] = true;
+            }
+            if (m.works()) rests (m, done[0], done[1]);
+        }
+        if (stop) return;
+        if (m.works() && m.miss < kMatches) { p.map = std::move (m); p.learnedFor (shape); }
+        else p.tried = p.wants (shape);                         // it has no control for that. VocalLens goes on doing it itself
+        p.map.look (p.control == cLowCut ? kNoCut : 0.0f, [&] (int k, float v) { set (k, v); });
+    }
 }
 
 //============================================================================== one amount
@@ -430,13 +487,24 @@ Bench::Sound Bench::render (const Sound& in)
     Sound longer (2, n + late), out (2, n + late), result (2, n);
     longer.clear();
     for (int c = 0; c < 2; ++c) longer.copyFrom (c, 0, in, c, 0, n);
-    run (longer, &out);
-    for (int c = 0; c < 2; ++c)
+    // A trial version falls silent now and then. Learned from that, it would be made far too loud: listen again until the silence is over
+    const auto most = in.getMagnitude (0, n);
+    const auto piece = (int) (0.02 * rate);
+    for (int heard = 0, last = -1; ; )
     {
-        result.copyFrom (c, 0, out, c, late, n);
-        for (int i = 0; i < n; ++i) if (! std::isfinite (result.getSample (c, i))) result.setSample (c, i, 0);
+        run (longer, &out);
+        for (int c = 0; c < 2; ++c)
+        {
+            result.copyFrom (c, 0, out, c, late, n);
+            for (int i = 0; i < n; ++i) if (! std::isfinite (result.getSample (c, i))) result.setSample (c, i, 0);
+        }
+        int loud = 0, silent = 0;
+        for (int i = 0; i + piece <= n; i += piece) if (in.getMagnitude (i, piece) > 0.25f * most) { ++loud; silent += result.getMagnitude (i, piece) < 1e-7f; }
+        heard += n + late;
+        if (silent <= pauses || stop || heard > (int) (15 * rate)) return result;
+        if (silent == last && silent < loud) { pauses = silent; return result; }
+        last = silent;
     }
-    return result;
 }
 
 Bench::Sound Bench::own (const Sound& in, float voiceAt, std::initializer_list<std::pair<Control, float>> controls) const

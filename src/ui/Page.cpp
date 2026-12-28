@@ -52,6 +52,8 @@ void Page::paint (juce::Graphics& g)
         g.fillRect (place.seen.withTop (kFloor));
         g.setFont (font (19, 700));
         g.drawText ("VocalLens", juce::Rectangle<float> (40, 20, 110, 30), juce::Justification::centredLeft, false);
+        g.setFont (font (13));
+        g.drawText ("In development", juce::Rectangle<float> (40, 46, 110, 16), juce::Justification::centredLeft, false);
         paintPage (g);
     }
     cost += (0.001 * (juce::Time::getMillisecondCounterHiRes() - started) - cost) * 0.1;

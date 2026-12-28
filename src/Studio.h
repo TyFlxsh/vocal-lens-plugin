@@ -18,6 +18,7 @@ enum Control                                                    // also the orde
     cBody, cPresence, cAir, cWarm, cRoom, cReverb, cReverbSize, cEcho, cEchoTime, cEchoRepeat, cDuck,
     cCleanOn, cSmoothOn, cEssOn, cRideOn, cPressOn, cToneOn, cWarmOn, cRoomOn, cSpaceOn,
     cWidth, cWideLow, cWideOn,
+    cCutSlope, cBodyHz, cBodyQ, cPresenceHz, cPresenceQ, cAirHz, cAirQ,
     kControls
 };
 
@@ -32,6 +33,7 @@ struct ControlInfo
 inline constexpr float kNoCut = 20.0f;
 inline constexpr float kMuchLouder = 5.0f;                      // dB over the learned level at which the window says so. Lines within one part stay under it
 inline constexpr std::array<const char*, 7> kEchoTimes { "Slap", "1/16", "1/8", "1/8 dotted", "1/4", "1/4 dotted", "1/2" };
+inline constexpr std::array<const char*, 4> kSlopes { "12 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct" };
 
 inline constexpr std::array<ControlInfo, kControls> kControlInfo {{
     { "role",         "Sits on",         "",   0, 1, 0, 0.5f,              Module::clean,  "Is this copy on the voice, or on the beat?" },
@@ -48,9 +50,9 @@ inline constexpr std::array<ControlInfo, kControls> kControlInfo {{
     { "press",        "Press",           "%",  0, 100, 0, 50,              Module::press,  "Two compressors in a row: one catches peaks, one holds the body." },
     { "press_speed",  "Speed",           "%",  0, 100, 50, 50,             Module::press,  "Slow keeps the punch of the words. Fast pins them down." },
     { "press_mix",    "Blend",           "%",  0, 100, 100, 50,            Module::press,  "Mixes the untouched voice back in." },
-    { "body",         "Body",            "dB", -12, 12, 0, 0,              Module::tone,   "Around 220 Hz." },
-    { "presence",     "Presence",        "dB", -12, 12, 0, 0,              Module::tone,   "Around 3.5 kHz." },
-    { "air",          "Air",             "dB", -12, 12, 0, 0,              Module::tone,   "Above 9 kHz." },
+    { "body",         "Body",            "dB", -12, 12, 0, 0,              Module::tone,   "Turns the body of the voice up or down, around the place you choose." },
+    { "presence",     "Presence",        "dB", -12, 12, 0, 0,              Module::tone,   "Turns the words up or down, around the place you choose." },
+    { "air",          "Air",             "dB", -12, 12, 0, 0,              Module::tone,   "Turns the breath of the voice up or down, above the place you choose." },
     { "warm",         "Warm",            "%",  0, 100, 0, 50,              Module::warm,   "Adds harmonics, the way driven tubes and tape do." },
     { "room",         "Uncover",         "%",  0, 100, 0, 50,              Module::room,   "Moves the voice's energy to where the beat covers it, at the same loudness." },
     { "reverb",       "Reverb",          "%",  0, 100, 0, 35,              Module::space,  "A room around the voice." },
@@ -67,11 +69,25 @@ inline constexpr std::array<ControlInfo, kControls> kControlInfo {{
     { "width",        "Width",           "%",  -100, 100, 0, 0,            Module::wide,   "Turned right it opens the voice, turned left it folds doubles into one point. One speaker lets you hear what a phone plays." },
     { "wide_low",     "Centre below",    "Hz", kNoCut, 500, kNoCut, 150,   Module::wide,   "Keeps the deep part of the voice in the middle." },
     { "wide_on",      "Wide on",         "",   0, 1, 1, 0.5f,              Module::wide,   "" },
+    { "low_cut_slope", "Low cut steepness",  "",   0, 3, 1, 1.5f,          Module::clean,  "How sharply the lows fall away under the cut." },
+    { "body_hz",       "Body frequency",     "Hz", 60, 1000, 220, 245,     Module::tone,   "Where Body works. You can also drag its point sideways." },
+    { "body_q",        "Body steepness",     "Q",  0.3f, 6, 0.7f, 1.3f,    Module::tone,   "Low: a wide, soft hill. High: a narrow, steep one." },
+    { "presence_hz",   "Presence frequency", "Hz", 600, 9000, 3500, 2300,  Module::tone,   "Where Presence works. You can also drag its point sideways." },
+    { "presence_q",    "Presence steepness", "Q",  0.3f, 6, 0.8f, 1.3f,    Module::tone,   "Low: a wide, soft hill. High: a narrow, steep one." },
+    { "air_hz",        "Air frequency",      "Hz", 2500, 16000, 9000, 6300, Module::tone,  "Where Air begins. You can also drag its point sideways." },
+    { "air_q",         "Air steepness",      "Q",  0.3f, 1.2f, 0.6f, 0.6f, Module::tone,   "Low: a gentle ramp. High: a steep step with a small lip." },
 }};
 
 inline constexpr bool isSwitch (int c)          { return c == cRole || (c >= cCleanOn && c <= cSpaceOn) || c == cWideOn; }
 inline constexpr Control switchOf (Module m)    { return m == Module::wide ? cWideOn : m == Module::space ? cSpaceOn : (Control) (cCleanOn + (int) m); }
 inline constexpr bool partOfSound (int c)       { return c > cBeatAt; }        // what presets, A/B and undo hold. Not where the copy sits, or how loud things come in
+
+struct Shape { Control hz, steep; };                            // where an EQ control works, and how steeply
+inline constexpr Shape shapeOf (Control c)
+{
+    return c == cLowCut ? Shape { cLowCut, cCutSlope } : c == cBody ? Shape { cBodyHz, cBodyQ } : c == cPresence ? Shape { cPresenceHz, cPresenceQ } : c == cAir ? Shape { cAirHz, cAirQ } : Shape { kControls, kControls };
+}
+inline constexpr Control bandOf (Control c)     { return c == cBodyHz || c == cBodyQ ? cBody : c == cPresenceHz || c == cPresenceQ ? cPresence : c == cAirHz || c == cAirQ ? cAir : c; }        // the control whose place or steepness this is
 
 using Settings = std::array<float, kControls>;                  // real values, in the units above
 inline Settings neutral()                       { Settings s {}; for (size_t i = 0; i < kControls; ++i) s[i] = kControlInfo[i].usual; return s; }
@@ -119,7 +135,7 @@ public:
     virtual void  copySide() = 0;                               // the one that plays, to the other
     virtual std::vector<PresetInfo> presets() = 0;
     virtual void  loadPreset (int) = 0;
-    virtual void  savePreset (const juce::String& name) = 0;
+    virtual bool  savePreset (const juce::String& name, bool replace = false) = 0;       // false: there is one of that name already, and it stays as it is
 };
 
 juce::String controlText (Control, float value);

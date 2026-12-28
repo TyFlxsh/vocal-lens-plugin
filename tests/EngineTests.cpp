@@ -16,23 +16,21 @@ using namespace vl;
 using juce::AudioBuffer;
 using juce::String;
 
-// The audio thread may not ask for memory. The C library is a DLL here, so its functions are swapped in the import table of this program;
-// `new`, the standard library and JUCE's HeapBlock all end there.
+// The audio thread may not ask for memory. The C library is part of this program and gets its memory from Windows, so those three functions are
+// swapped in the import table; `new`, malloc, the standard library and JUCE's HeapBlock all end there.
 namespace memory
 {
 thread_local bool onAudioThread = false;
 std::atomic<int>  forbidden { 0 };
 std::atomic<bool> usedUp { false };                             // as if the computer had nothing left for anything large
 
-void* (*realMalloc)  (size_t);
-void* (*realCalloc)  (size_t, size_t);
-void* (*realRealloc) (void*, size_t);
-void  (*realFree)    (void*);
-bool  refuse (size_t n)                             { forbidden += onAudioThread; return usedUp && n > 100000; }
-void* countedMalloc (size_t n)                      { return refuse (n) ? nullptr : realMalloc (n); }
-void* countedCalloc (size_t n, size_t size)         { return refuse (n * size) ? nullptr : realCalloc (n, size); }
-void* countedRealloc (void* p, size_t n)            { return refuse (n) ? nullptr : realRealloc (p, n); }
-void  countedFree (void* p)                         { forbidden += onAudioThread && p != nullptr; realFree (p); }
+void* (WINAPI* realAlloc)   (HANDLE, DWORD, SIZE_T);
+void* (WINAPI* realReAlloc) (HANDLE, DWORD, void*, SIZE_T);
+BOOL  (WINAPI* realFree)    (HANDLE, DWORD, void*);
+bool  refuse (size_t n)                                                     { forbidden += onAudioThread; return usedUp && n > 100000; }
+void* WINAPI countedAlloc (HANDLE h, DWORD flags, SIZE_T n)                 { return refuse (n) ? nullptr : realAlloc (h, flags, n); }
+void* WINAPI countedReAlloc (HANDLE h, DWORD flags, void* p, SIZE_T n)      { return refuse (n) ? nullptr : realReAlloc (h, flags, p, n); }
+BOOL  WINAPI countedFree (HANDLE h, DWORD flags, void* p)                   { forbidden += onAudioThread && p != nullptr; return realFree (h, flags, p); }
 
 template <typename Function>
 bool swap (const char* name, Function*& real, Function* counted)
@@ -56,7 +54,7 @@ bool swap (const char* name, Function*& real, Function* counted)
     return false;
 }
 
-bool watch() { return swap ("malloc", realMalloc, countedMalloc) && swap ("calloc", realCalloc, countedCalloc) && swap ("realloc", realRealloc, countedRealloc) && swap ("free", realFree, countedFree); }
+bool watch() { return swap ("HeapAlloc", realAlloc, countedAlloc) && swap ("HeapReAlloc", realReAlloc, countedReAlloc) && swap ("HeapFree", realFree, countedFree); }
 }
 using memory::onAudioThread, memory::forbidden;
 
@@ -183,6 +181,19 @@ struct Transport : juce::AudioPlayHead
         return p;
     }
 };
+
+// What opening a project does once the plug-in is loaded. These ones are in no file, so the way through a file is closed to them
+void reopen (Cast&, int seat, std::unique_ptr<juce::AudioPluginInstance>, const juce::MemoryBlock& settings, const juce::var& learned);
+template <auto Seated, auto Chairs> struct Reopen
+{
+    friend void reopen (Cast& c, int seat, std::unique_ptr<juce::AudioPluginInstance> plugin, const juce::MemoryBlock& settings, const juce::var& learned)
+    {
+        auto& chair = (c.*Chairs)[(size_t) seat];
+        chair.what = plugin->getPluginDescription(); chair.base = settings; chair.learned = learned;
+        (c.*Seated) (seat, std::move (plugin));
+    }
+};
+template struct Reopen<&Cast::seated, &Cast::chairs>;
 
 struct Daw
 {
@@ -1821,6 +1832,11 @@ int main (int argc, char** argv)
         expect ((int) s.presets().size() == count + 1, "saved");
         s.loadPreset (count);
         expect (std::abs (s.value (cAir) - 3.3f) < 0.05 && s.studio().problem.isEmpty(), "loaded again");
+        s.setValue (cAir, 1); expect (! s.savePreset ("My own:one"), "one of the same name is replaced without a word");
+        s.loadPreset (count); expect (std::abs (s.value (cAir) - 3.3f) < 0.05, "it was replaced before anybody agreed");
+        s.setValue (cAir, 1); expect (s.savePreset ("My: own/one", true), "it cannot be replaced");
+        s.setValue (cAir, 2); s.loadPreset (count); expect (std::abs (s.value (cAir) - 1) < 0.05 && (int) s.presets().size() == count + 1, "agreed, and not replaced");
+        s.setValue (cAir, 3.3f); s.savePreset ("My: own/one", true);
         s.savePreset ("  "); expect (s.studio().problem.isNotEmpty(), "a preset without a name");
         Board::presetFolder().getChildFile ("Broken.json").replaceWithText ("{ not json");
         const auto broken = s.presets(); s.loadPreset (count);
@@ -1910,6 +1926,9 @@ int main (int argc, char** argv)
         const auto half = s.studio();
         expect (half.learning > 0 && half.learning < 1 && ! half.learned, "in between");
         d.run (12, true);
+        const auto on = s.studio();
+        expect (on.learned && on.learning >= 1, "known, and still listening while the song plays");
+        d.run (0.5, false);
         const auto done = s.studio();
         AudioBuffer<float> v (tones.voice);
         const auto real = [&] { const float* x[] { v.getReadPointer (0), v.getReadPointer (1) }; return voiceLoudness (blocks (hopsOf (x, x, 48000 * 12, 48000, true))); }();
@@ -1930,6 +1949,7 @@ int main (int argc, char** argv)
         const auto part = half / verseAndHook.rate;
         d.run (part * 0.95, true);
         const auto verse = s.studio();
+        s.learn (false);
         expect (verse.learned && std::abs (verse.arrivesAt - s.value (cVoiceAt)) < kMuchLouder - 2, "the same part must not count as louder: " + dB (verse.arrivesAt - s.value (cVoiceAt)));
         d.position = half;
         d.run (part * 0.95, true);
@@ -1987,6 +2007,35 @@ int main (int argc, char** argv)
             expect (std::sqrt (sum / (double) got.size()) < 0.5 && worst < 1.2, "the change is another one");
             d.p.studio().setValue (cBody, 5); const auto moves = g->knobs[kind == 0 ? 1 : 0]->moves.load(); d.run (1, true);
             expect (g->knobs[kind == 0 ? 1 : 0]->moves > moves && g->knobs[kind == 0 ? 1 : 0]->now > 0.55f, "Body turned up does not turn theirs up");
+        }
+    });
+
+    test ("plug-ins: the EQ follows to other places and steepnesses, or VocalLens does it itself", [&]
+    {
+        const auto place = [] (VocalLensProcessor& p) { auto& s = p.studio(); s.setValue (cPresenceHz, 1300); s.setValue (cPresenceQ, 2.2f); s.setValue (cCutSlope, 3); };
+        const auto only = [] (VocalLensProcessor& p) { auto& s = p.studio(); s.setValue (cVoiceAt, -20); s.setValue (cLowCut, 180); s.setValue (cPresence, 7); };
+        Daw own (noise); only (own.p); place (own.p); own.run (2, true);
+        const auto wanted = bandsOf (own.run (8, true), 0);
+        const auto off = [&] (Daw& d) { d.run (1, true); const auto got = bandsOf (d.run (8, true), 0); double worst = 0; for (size_t i = 0; i < got.size(); ++i) worst = juce::jmax (worst, std::abs (got[i] - wanted[i])); return worst; };
+        for (const int kind : { 10, 0 })
+        {
+            Daw d (noise); only (d.p);
+            auto* g = seat (d, seatEq, kind);
+            expect (d.p.picker().place (seatEq).state == Place::State::ready, "not learned: " + d.p.picker().place (seatEq).problem);
+            d.run (1, true);
+            const auto before = g->knobs[2]->now.load();
+            place (d.p);
+            const auto meanwhile = off (d);
+            expect (std::abs (g->knobs[2]->now - 0.5f) < 0.02f, "before it has learned the new place it must rest, not sit at the old one");
+            for (int i = 0; i < 130; ++i) { d.p.keepUp(); pump (10); }
+            settle (d.p);
+            const auto after = off (d);
+            note (String (g->getName()) + ": meanwhile " + dB (meanwhile) + ", then " + dB (after) + ", its gain " + String (before, 2) + " to " + String (g->knobs[2]->now.load(), 2));
+            expect (meanwhile < 1.2 && after < 1.5, "the change is another one");
+            if (kind == 10) expect (g->knobs[2]->now > 0.6f && std::abs (800 * std::pow (10.0f, g->knobs[3]->now.load()) - 1300) < 200 && juce::roundToInt (g->knobs[1]->now * 3) == 3, "it does not follow: " + g->knobs[3]->getText (g->knobs[3]->now, 20) + ", " + g->knobs[1]->getText (g->knobs[1]->now, 20));
+            else            expect (std::abs (g->knobs[2]->now - 0.5f) < 0.02f, "its band cannot go there, so it must rest");
+            for (int i = 0; i < 130; ++i) { d.p.keepUp(); pump (10); }
+            expect (d.p.picker().settled(), "it learns the same place again and again");
         }
     });
 
@@ -2117,6 +2166,129 @@ int main (int argc, char** argv)
         shut (d); d.run (1, true);
         note ("a longer room: Size 1.2 -> " + String (s.value (cReverbSize), 2) + " s, Decay " + String (decay + 0.2f, 2) + " -> " + String (r->knobs[0]->now.load(), 2));
         expect (s.value (cReverbSize) > 1.6f && std::abs (r->knobs[0]->now - decay - 0.2f) < 0.05f && r->knobs[2]->now > 0.89f, "the room that was chosen is not the one that stays");
+    });
+
+    const auto peak = [] (const AudioBuffer<float>& b) { return 20 * std::log10 (b.getMagnitude (0, b.getNumSamples()) + 1e-9); };
+    test ("plug-ins: a trial version that falls silent while it is learned is not made loud", [&]
+    {
+        double most = -200; int ready = 0;
+        for (int first = 5; first < 45; first += 4)             // the silence comes at another moment of the learning each time
+        {
+            Daw d (noise); auto& s = d.p.studio(); s.setValue (cVoiceAt, -20);
+            auto g = std::make_unique<Guest> (5); g->trial = true; g->clock = (juce::int64) first * 48000; auto* raw = g.get();
+            d.p.picker().put (seatWarm, std::move (g)); settle (d.p); raw->trial = false;
+            ready += d.p.picker().place (seatWarm).state == Place::State::ready;
+            for (int v = 0; v <= 100; v += 20) { s.setValue (cWarm, (float) v); most = juce::jmax (most, peak (d.run (0.3, true))); }
+        }
+        note ("loudest sample " + dB (most) + ", learned " + String (ready) + " times of 10");
+        expect (most < -5, "it was measured while it was silent, and turned up"); expect (ready > 7, "it gives up too easily");
+    });
+
+    test ("plug-ins: turned down and up again in its own window, nothing bursts", [&]
+    {
+        Daw d (noise); auto& s = d.p.studio(); s.setValue (cVoiceAt, -20); auto* g = seat (d, seatWarm, 5); s.setValue (cWarm, 30);
+        d.run (8, true); const auto usual = peak (d.run (4, true));
+        d.p.picker().openWindow (seatWarm); pump (60);
+        g->knobs[2]->setValueNotifyingHost (0); pump (80); d.run (4, true);
+        const auto held = peak (d.run (1, true));
+        while (d.position % 96000 > 20000) d.run (0.05, true, 256);
+        g->knobs[2]->setValueNotifyingHost (0.5f);
+        const auto back = peak (d.run (1, true, 256));
+        note ("usual " + dB (usual) + ", 24 dB down it is held at " + dB (held) + ", and back up it reaches " + dB (back));
+        expect (held > usual - 6, "it is not held"); expect (back < usual + 8, "a burst");
+        shut (d);
+    });
+
+    test ("plug-ins: saved while its window is open, it is learned again", [&]
+    {
+        Daw d (noise); auto& s = d.p.studio(); s.setValue (cVoiceAt, -20); auto* g = seat (d, seatWarm, 5); s.setValue (cWarm, 30); d.run (1, true);
+        const auto learned = [&] { juce::MemoryBlock m; d.p.getStateInformation (m); return juce::JSON::parse (m.toString())["plugins"][0]["learned"]; };
+        d.p.picker().openWindow (seatWarm); pump (60);
+        expect (! learned()["again"], "nothing was changed");
+        g->knobs[2]->setValueNotifyingHost (0.75f); pump (80);
+        expect (learned()["again"], "what was learned before its output was turned up counts as true: the project comes back 12 dB louder");
+        juce::MemoryBlock settings; d.p.getStateInformation (settings); settings.fromBase64Encoding (String (juce::JSON::parse (settings.toString())["plugins"][0]["settings"].toString()));
+        Daw e (noise), before (noise); for (auto* x : { &e, &before }) { x->p.studio().setValue (cVoiceAt, -20); x->p.studio().setValue (cWarm, 30); }
+        seat (before, seatWarm, 5); reopen (e.p.picker(), seatWarm, std::make_unique<Guest> (5), settings, learned()); e.prepare (48000); settle (e.p);
+        e.run (6, true); before.run (6, true); const auto louder = lufs (e.run (4, true), 48000) - lufs (before.run (4, true), 48000);
+        note ("opened again " + dB (louder) + " louder"); expect (std::abs (louder) < 1.5, "opened again it is not as loud as it was");
+        shut (d); expect (! learned()["again"], "learned, and still marked");
+    });
+
+    test ("plug-ins: what is no control stays when its window is closed, and a big one does not cost the project", [&]
+    {
+        Daw d (noise); auto* g = seat (d, seatReverb, 6);
+        const auto state = [&] { juce::MemoryBlock m; d.p.getStateInformation (m); return m; };
+        d.p.picker().openWindow (seatReverb); pump (60); g->extra.append ("room 7", 6); shut (d);
+        juce::MemoryBlock kept; kept.fromBase64Encoding (juce::JSON::parse (state().toString())["plugins"][0]["settings"].toString());
+        expect (kept.getSize() > 6 && std::memcmp (static_cast<const char*> (kept.getData()) + kept.getSize() - 6, "room 7", 6) == 0, "the room that was loaded is not in the project");
+        d.p.studio().setValue (cWarm, 33); d.p.setGain (-7);
+        auto large = std::make_unique<Guest> (6); large->extra.setSize (26 << 20, true); d.p.picker().put (seatReverb, std::move (large)); settle (d.p);
+        const auto big = state();
+        Daw e (noise); e.p.setStateInformation (big.getData(), (int) big.getSize()); settle (e.p);
+        note (String (big.getSize() / 1048576.0, 1) + " MB");
+        expect (std::abs (e.p.live().gainDb + 7) < 0.01f && std::abs (e.p.studio().value (cWarm) - 33) < 0.1f && e.p.picker().place (seatReverb).name == "Big Hall", "the whole project is lost");
+    });
+
+    test ("plug-ins: nothing is exchanged during an export", [&]
+    {
+        Daw d (noise); auto& s = d.p.studio(); s.setValue (cVoiceAt, -20); s.setValue (cBody, 5); seat (d, seatEq, 10); d.run (1, true); d.p.keepUp();
+        s.setValue (cPresenceHz, 1500); s.setValue (cPresence, 4); d.p.keepUp();
+        d.hurry = true; d.p.setNonRealtime (true);
+        int silent = 0;
+        for (const auto end = juce::Time::getMillisecondCounter() + 2500; juce::Time::getMillisecondCounter() < end;)
+        {
+            while (d.position % 96000 > 70000) d.position += 1000;                      // a voice without a pause
+            const auto x = d.run (0.01, true, 480); silent += x.getMagnitude (0, x.getNumSamples()) < 1e-5f;
+            d.p.keepUp(); pump (1);
+        }
+        d.p.setNonRealtime (false);
+        note (String (silent * 10) + " ms of silence");
+        expect (silent == 0, "a hole in the exported song");
+        for (int i = 0; i < 130; ++i) { d.p.keepUp(); pump (10); }
+        settle (d.p); expect (d.p.picker().place (seatEq).state == Place::State::ready, "and afterwards it does not follow");
+    });
+
+    test ("plug-ins: one that breaks down leaves the voice, and says so", [&]
+    {
+        Daw d (noise), own (noise); for (auto* x : { &d, &own }) { x->p.studio().setValue (cVoiceAt, -20); x->p.studio().setValue (cBody, 5); }
+        auto* g = seat (d, seatEq, 0); d.run (1, true); own.run (1, true);
+        g->broken = true; const auto x = d.run (0.5, true), y = own.run (0.5, true);
+        expect (x.getMagnitude (12000, 12000) > 0.3f * y.getMagnitude (12000, 12000), "silence");
+        const auto off = lufs (d.run (4, true), 48000) - lufs (own.run (4, true), 48000);
+        const auto place = d.p.picker().place (seatEq);
+        note (dB (off) + " from VocalLens's own: " + place.problem);
+        expect (std::abs (off) < 0.5, "VocalLens does not do its work"); expect (place.state == Place::State::failed && place.problem.isNotEmpty(), "nobody is told");
+        seat (d, seatEq, 0); expect (d.p.picker().place (seatEq).state == Place::State::ready, "it cannot be chosen again");
+    });
+
+    test ("plug-ins: no old tail comes back from a reverb that was off or bypassed", [&]
+    {
+        for (const bool bypass : { false, true })
+        {
+            Daw d (busy); auto& s = d.p.studio(); s.setValue (cVoiceAt, -20); s.setValue (cReverb, 60); s.setValue (cReverbSize, 5); s.setValue (cDuck, 0); seat (d, seatReverb, 6);
+            d.run (3, true);
+            if (bypass) d.bypassed = true; else s.setValue (cSpaceOn, 0);
+            d.run (25, false);
+            d.bypassed = false; s.setValue (cSpaceOn, 1);
+            const auto old = peak (d.run (1, false));
+            note ((bypass ? "bypassed " : "off ") + dB (old));
+            expect (old < -80, "its old tail");
+        }
+    });
+
+    test ("plug-ins: a project that says impossible things about one is learned anew", [&]
+    {
+        const auto made = [] (const String& control, int rows, double trim)
+        {
+            String r; for (int i = 0; i < rows; ++i) r << (i > 0 ? "," : "") << R"({"at":)" << i * 50 << R"(,"to":[0.5],"share":1,"trim":)" << trim << "}";
+            return juce::JSON::parse (R"({"before":[],"trim":0,"parts":[{"control":")" + control + R"(","knobs":[1],"steps":[false],"miss":0,"rows":[)" + r + "]}]}");
+        };
+        const auto taken = [&] (int where, int kind, const juce::var& learned) { Daw d (busy); reopen (d.p.picker(), where, std::make_unique<Guest> (kind), {}, learned); const bool known = d.p.picker().place (where).state == Place::State::ready; if (! known) { d.p.picker().choose (where, {}); settle (d.p); } return known; };
+        expect (taken (seatWide, 7, made ("width", 3, 0)), "a good one is refused");
+        expect (! taken (seatWide, 7, made ("width", 1, 0)), "one row, and the audio thread reads the second");
+        expect (! taken (seatWide, 7, made ("width", 3, 172)), "172 dB louder");
+        expect (! taken (seatEq, 0, made ("width", 3, 0)), "Width in the EQ's place");
     });
 
     test ("plug-ins: a widener opens the voice as far as Width says, and only when it can", [&]
@@ -2471,6 +2643,40 @@ int main (int argc, char** argv)
         expect (bad == 0 && blocks > 10, String (bad) + " broken samples"); expect (voice.p.live().beatByCopy, "the copy is not found again");
         beat.bypassed = true; together ({ &voice, &beat }, 1, 256); expect (! voice.p.live().beatByCopy, "a bypassed copy still counts");
         note (String (blocks) + " rounds");
+    });
+
+    test ("the level: Match puts the voice where it is wanted, Undo brings it back, and typed faders count", [&]
+    {
+        Daw d (busy); hearsBeat (d.p);
+        together ({ &d }, 12, 512);
+        const auto was = d.p.live();
+        expect (was.overKnown && ! was.wantedDb && ! was.matched, "at the start");
+        d.p.match (true); expect (std::abs (d.p.live().gainDb) < 1e-6f, "it moves the voice although nobody said where to");
+        d.p.setGain (1.5f); d.p.want (-2.5f); d.p.match (true);
+        auto now = d.p.live();
+        note ("voice " + dB (was.voiceOverBeatDb) + " over the beat, wanted -2.50 dB, now " + dB (now.voiceOverBeatDb));
+        expect (std::abs (now.voiceOverBeatDb + 2.5f) < 0.02f && now.matched, "not where it is wanted");
+        d.run (4, true);
+        expect (std::abs (d.p.live().voiceOverBeatDb + 2.5f) < 1.5f, "and it does not stay there");
+        d.p.want (-4); d.p.match (true); d.p.match (false);
+        expect (std::abs (d.p.live().gainDb - 1.5f) < 0.01f && ! d.p.live().matched, "Undo goes back to where the hand had it: " + dB (d.p.live().gainDb));
+        const auto plain = d.p.live().voiceOverBeatDb;
+        d.p.setFaders (-3.0f, {}); expect (std::abs (d.p.live().voiceOverBeatDb - plain + 3) < 0.02f, "the voice's fader");
+        d.p.setFaders (-3.0f, -8.0f); expect (std::abs (d.p.live().voiceOverBeatDb - plain + 3) < 0.02f, "a second input comes after the beat's fader");
+        juce::MemoryBlock state; d.p.getStateInformation (state);
+        Daw e (busy); e.p.setStateInformation (state.getData(), (int) state.getSize());
+        const auto back = e.p.live();
+        expect (back.wantedDb && std::abs (*back.wantedDb + 4) < 0.01f && back.voiceFader && std::abs (*back.voiceFader + 3) < 0.01f && back.beatFader && std::abs (*back.beatFader + 8) < 0.01f && ! back.matched, "the project forgets them");
+        d.p.want (24); d.p.setFaders (-60.0f, {}); d.p.match (true);
+        expect (std::abs (d.p.live().gainDb - 24) < 0.01f && d.p.check().problem.isNotEmpty(), "out of reach, and nobody says so");
+
+        Daw voice (busy, false), beat (beatTrack, false);       // the beat from the other copy: only once its fader is known
+        hearsBeat (voice.p); beat.p.studio().setValue (cRole, 1);
+        together ({ &voice, &beat }, 12, 512);
+        expect (voice.p.live().beatByCopy && ! voice.p.live().overKnown, "a level before the fader must not be shown");
+        voice.p.setFaders ({}, 0.0f); const auto level = voice.p.live(); voice.p.setFaders (-2.0f, -6.0f); const auto moved = voice.p.live();
+        note ("by the copy " + dB (level.voiceOverBeatDb));
+        expect (level.overKnown && std::abs (level.voiceOverBeatDb - was.voiceOverBeatDb) < 0.5f && std::abs (moved.voiceOverBeatDb - level.voiceOverBeatDb - 4) < 0.3f, "the two faders: " + dB (level.voiceOverBeatDb) + " and " + dB (moved.voiceOverBeatDb));
     });
 
     test ("ten copies at once", [&]

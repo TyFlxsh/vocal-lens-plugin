@@ -36,6 +36,9 @@ private:
     void watch (float seconds);                             // what is still missing: song, voice or beat
     bool words();
     bool controls();
+    bool levels();                                          // voice and beat on one scale, and the level that is wanted
+    void paintLevels (juce::Graphics&);
+    void takeFaders();
     bool notices();
     void hear (char side);
     void chooseReference();
@@ -67,6 +70,12 @@ private:
     ui::Fader ear { true }, gain { false };
     ui::SettingsLine settings;
     juce::Point<float> warnSign;
+    ui::Text wantName, wantValue, faderVoice, faderBeat, faderUnit;
+    ui::Fader want { false };
+    ui::Button match, unmatch, asReference;
+    juce::TextEditor voiceFader, beatFader;
+    bool levelsShown = false;
+    float levelsAt = 0, voiceBar = 0, beatBar = 0;          // where they stand on the page, and how long the bars are, 0 to 1
     std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CoachView)

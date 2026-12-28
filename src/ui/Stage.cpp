@@ -387,7 +387,7 @@ void paintScale (juce::Graphics& g, const Heights& h, const Skin& skin, float ta
 void paintFigure (juce::Graphics& g, const juce::String& text, float x, float baseline, float h, float wide, float n, float lean)
 {
     int digits = 0;
-    if (! text.containsChar ('/')) while (digits < text.length() && (juce::CharacterFunctions::isDigit (text[digits]) || text[digits] == '.' || text[digits] == '+' || text[digits] == 0x2212)) ++digits;
+    if (! text.containsChar ('/') || text.endsWith ("/oct")) while (digits < text.length() && (juce::CharacterFunctions::isDigit (text[digits]) || text[digits] == '.' || text[digits] == '+' || text[digits] == 0x2212)) ++digits;
     const auto figure = (digits > 0 ? text.substring (0, digits) : text).toUpperCase();
     const auto stem = mix (0.12f, 0.44f, n);
     const auto unit = juce::jmin (78.0f, wide / juce::jmax (1.0f, setLine (figure, 0, 0, stem, 0.13f, 1).end));

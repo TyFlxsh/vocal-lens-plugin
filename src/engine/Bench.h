@@ -43,13 +43,24 @@ struct Mapping                                                  // one VocalLens
 inline constexpr std::array<Control, 4> kEqControls { cLowCut, cBody, cPresence, cAir };
 constexpr float kHoldsBack = 0.08f;                             // dB per % of Ride: this much loud singing is held back, whichever compressors do it
 
+constexpr float kMatches = 0.3f;                                // a control that was moved or made steeper goes to the plug-in only if it comes this close. Otherwise VocalLens does it, and exactly
+
 struct Learned
 {
-    struct Part { Control control = kControls; Mapping map; };
+    struct Part
+    {
+        Control control = kControls; Mapping map;
+        std::array<float, 2> shape {}, tried { -1, -1 };        // EQ: the place and steepness it was learned for, and the last ones it could not follow
+        void learnedFor (const Settings& s)                     { const auto x = shapeOf (control); if (x.hz != kControls) shape = { s[x.hz], s[x.steep] }; }
+        static bool alike (const std::array<float, 2>& a, const std::array<float, 2>& b)       { return std::abs (a[0] - b[0]) <= 0.004f * std::abs (a[0]) + 0.01f && std::abs (a[1] - b[1]) < 0.015f; }
+        std::array<float, 2> wants (const Settings& s) const    { const auto x = shapeOf (control); return x.hz == kControls ? shape : std::array<float, 2> { control == cLowCut ? shape[0] : s[x.hz], s[x.steep] }; }     // the low cut's place is what its map is about
+        bool fits (const Settings& s) const                     { return alike (shape, wants (s)); }
+    };
     std::vector<Part> parts;                                    // what is not here stays with VocalLens
     std::vector<std::pair<int, float>> before;                  // controls to set once, such as "band in use"
     float stands = -1;                                          // where VocalLens's control would stand for what the plug-in did before it was learned. -1: not known
     float trimDb = 0;                                           // what brings the level back when everything rests. For a reverb: as loud as VocalLens's own
+    const Part* part (Control c) const                          { for (auto& p : parts) if (p.control == c) return &p; return nullptr; }
     const Mapping* find (Control c) const                       { for (auto& p : parts) if (p.control == c) return &p.map; return nullptr; }
 };
 
@@ -60,6 +71,8 @@ public:
     Bench (juce::AudioProcessor& plugin, double sampleRate, std::atomic<bool>& stopNow);
 
     Learned learnEq();
+    void reshape (Learned&);                                    // only the parts whose place or steepness has changed: their knobs are known, so it is quick
+    Settings shape = neutral();                                 // the place and steepness that are wanted
     // sung: what goes in at this value of Ride. total: how much all compressors up to this one hold back together
     Learned learnComp (const std::function<const Sound& (float at)>& sung, const std::function<float (float at)>& already, float share);
     Learned learnEss (float voiceAt);
@@ -76,9 +89,10 @@ public:
     std::function<void (const juce::String&)> tell;             // for the tool that is run by hand
     std::function<void (int measured)> progress;
     static constexpr std::array<float, 7> kRideAt { 0, 12.5f, 25, 37.5f, 50, 75, 100 };       // places of Ride that are learned
+    int pauses = 0;                                             // silent pieces that are the plug-in's own, such as the wait before a reverb
     int measured = 0;                                           // how many times something was measured
 
-    static float wanted (Control, float value, int band);       // what VocalLens's own control does in a band
+    float wanted (Control, float value, int band) const;        // what VocalLens's own control does in a band
     static Sound singing (double rate, float lufs);             // a made-up voice, with a quiet start: the same every time
     struct Heard { float back = 0, gain = 0, rest = 0; };       // dB: held back while singing, gain while singing, gain when it is quiet
     static Heard heldBack (const Sound& in, const Sound& out, double rate);
@@ -91,6 +105,7 @@ private:
     Curve48 change();                                           // response() against the plug-in at rest
     Fit fit (Control, float sign, int mover, float rest, float end, const std::vector<int>& helpers);
     void rows (Mapping&, Control, float sign, const Fit&);
+    static void rests (Mapping&, bool cuts, bool boosts);
     Mapping learnCut (const std::vector<int>& free, std::vector<bool>& taken);
     Mapping learnAmount (const std::vector<float>& at, const std::function<float (float at)>& wants, std::initializer_list<const char*> names,
                          const std::function<Amount (float at, bool brief)>& measure, float close, bool onlyNamed = false);

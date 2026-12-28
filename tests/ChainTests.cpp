@@ -156,7 +156,9 @@ int main (int argc, char** argv)
     test ("tone and low cut do what the picture shows", []
     {
         double worst = 0;
-        for (const auto& s : { with ({ { cBody, 6 } }), with ({ { cPresence, -8 } }), with ({ { cAir, 9 } }), with ({ { cLowCut, 150 } }), with ({ { cBody, -4 }, { cPresence, 5 }, { cAir, -6 }, { cLowCut, 80 } }) })
+        for (const auto& s : { with ({ { cBody, 6 } }), with ({ { cPresence, -8 } }), with ({ { cAir, 9 } }), with ({ { cLowCut, 150 } }), with ({ { cBody, -4 }, { cPresence, 5 }, { cAir, -6 }, { cLowCut, 80 } }),
+                               with ({ { cBody, 6 }, { cBodyHz, 500 }, { cBodyQ, 4 } }), with ({ { cPresence, -8 }, { cPresenceHz, 1200 }, { cPresenceQ, 0.4f } }), with ({ { cAir, 9 }, { cAirHz, 4000 }, { cAirQ, 1.1f } }),
+                               with ({ { cLowCut, 150 }, { cCutSlope, 0 } }), with ({ { cLowCut, 150 }, { cCutSlope, 2 } }), with ({ { cLowCut, 150 }, { cCutSlope, 3 } }) })
         {
             auto in = silence (48000, 2); in.setSample (0, 48000, 1); in.setSample (1, 48000, 1);
             Chain c; c.prepare (48000);
@@ -351,6 +353,25 @@ int main (int argc, char** argv)
         const auto wild = run (noise (48000, 30, 0.5f, 8), silence (48000, 30), with ({ { cReverb, 100 }, { cReverbSize, 6 }, { cEcho, 100 }, { cEchoRepeat, 90 }, { cDuck, 0 } }), 48000);
         note ("30 s of loud noise at most " + dB (20 * std::log10 (wild.getMagnitude (0, wild.getNumSamples()))));
         expect (wild.getMagnitude (0, wild.getNumSamples()) < 30, "it builds up");
+        Chain c; c.prepare (48000);                             // switched off while it rings, and on again much later
+        auto s = with ({ { cReverb, 60 }, { cReverbSize, 4 }, { cEcho, 50 } });
+        run (c, make (48000, 3, [] (int, double t) { return voiceAt (t); }), silence (48000, 3), s, 48000);
+        s[cSpaceOn] = 0; run (c, silence (48000, 10), silence (48000, 10), s, 48000);
+        s[cSpaceOn] = 1; const auto old = run (c, silence (48000, 3), silence (48000, 3), s, 48000).getMagnitude (0, 3 * 48000);
+        note ("switched on again in silence: " + dB (20 * std::log10 (old + 1e-9f)));
+        expect (old < 1e-5f, "what rang when it was switched off comes back");
+    });
+
+    test ("one huge sample does not stay in the filters", []
+    {
+        for (const float x : { 1e6f, 1e25f, -3e38f })
+        {
+            auto v = make (48000, 6, [] (int, double t) { return voiceAt (t); }), b = noise (48000, 6, 0.1f, 5);
+            for (int c = 0; c < 2; ++c) { v.setSample (c, 48000, x); b.setSample (c, 50000, x); }
+            const auto out = run (v, b, everything(), 48000);
+            bool whole = true; for (int i = 0; i < out.getNumSamples(); ++i) whole = whole && std::isfinite (out.getSample (0, i));
+            expect (whole && rmsDb (out, 4 * 48000, 48000) > -40, String (x) + ": the voice is gone");
+        }
     });
 
     test ("Wide: opens the voice, and one speaker plays what it played before", []

@@ -62,6 +62,7 @@ static int swap (const juce::StringArray& a)
         const auto set = [&] (Control c, float v) { studio.beginMove (c); studio.setValue (c, v); studio.endMove (c); };
         set (cVoiceAt, lufs (voice));
         for (auto& kv : juce::StringArray::fromTokens (a[3], ",", "")) for (size_t c = 0; c < kControls; ++c) if (kv.upToFirstOccurrenceOf ("=", false, false) == kControlInfo[c].id) set ((Control) c, kv.fromFirstOccurrenceOf ("=", false, false).getFloatValue());
+        for (int i = 0; i < 130 || ! p->picker().settled(); ++i) { p->keepUp(); pump (10); }           // an EQ follows to other places a second after they stand still
         const auto play = [&] (VocalLensProcessor& q)
         {
             const auto late = q.getLatencySamples();
@@ -319,8 +320,9 @@ int main (int argc, char** argv)
         const auto& knobs = p->getParameters();
         for (auto& [k, v] : e.before) std::cout << "  first: " << knobs[k]->getName (40) << "=" << knobs[k]->getText (v, 20) << "\n";
         if (e.parts.empty()) std::cout << "  stays with VocalLens\n";
-        for (auto& [c, m] : e.parts)
+        for (auto& part : e.parts)
         {
+            const auto c = part.control; const auto& m = part.map;
             std::cout << "  " << kControlInfo[c].name << ": misses " << juce::roundToInt (m.miss * 100) << "%  ";
             for (float at : a[0] != "eq" ? std::vector<float> { m.rows.front().at, m.rows[m.rows.size() / 2].at, m.rows.back().at } : c == cLowCut ? std::vector<float> { 100 } : std::vector<float> { -6, 6 }) { std::cout << " [" << at << "]"; m.look (at, [&] (int k, float v) { std::cout << " " << knobs[k]->getName (40) << "=" << knobs[k]->getText (v, 20).trim(); }); }
             std::cout << "\n";
@@ -354,7 +356,7 @@ int main (int argc, char** argv)
         for (auto& [name, cut, body, presence, air] : { Try { "vocal", 100, -4, 3, 5 }, Try { "thick", kNoCut, 5, -3, 2 }, Try { "strong", 150, -8, 6, 9 } })
         {
             const float at[] { cut, body, presence, air };
-            const auto rest = [&] { for (auto& [c, m] : e.parts) m.look (c == cLowCut ? kNoCut : 0.0f, [&] (int k, float v) { bench.set (k, v); }); };
+            const auto rest = [&] { for (auto& p : e.parts) p.map.look (p.control == cLowCut ? kNoCut : 0.0f, [&] (int k, float v) { bench.set (k, v); }); };
             rest();
             const auto flat = bench.response();
             Curve48 said {};
@@ -363,7 +365,7 @@ int main (int argc, char** argv)
             float alone = 0, filled = 0, worst = 0, off = 0; int n = 0; juce::String wants, comes, ends;
             for (int b = 0; b < kShapeBands; ++b)
             {
-                float w = 0; for (size_t t2 = 0; t2 < 4; ++t2) w += Bench::wanted (kEqControls[t2], at[t2], b);
+                float w = 0; for (size_t t2 = 0; t2 < 4; ++t2) w += bench.wanted (kEqControls[t2], at[t2], b);
                 const auto g = got[(size_t) b] - flat[(size_t) b], fill = juce::jlimit (-24.0f, 12.0f, w - said[(size_t) b]);
                 if (w > -20 && shapeHz (b) < 16500) { alone += juce::square (g - w); filled += juce::square (g + fill - w); worst = juce::jmax (worst, std::abs (g + fill - w)); off = juce::jmax (off, std::abs (g - w)); ++n; }
                 if (b % 5 == 3) { wants << juce::String (w, 1).paddedLeft (' ', 7); comes << juce::String (g, 1).paddedLeft (' ', 7); ends << juce::String (g + fill, 1).paddedLeft (' ', 7); }

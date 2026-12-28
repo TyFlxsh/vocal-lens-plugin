@@ -77,10 +77,11 @@ public:
 private:
     struct Line                                                 // a delay line whose length is a power of two
     {
-        std::vector<float> data; int mask = 0, at = 0;
-        void prepare (int most) { const auto n = juce::nextPowerOfTwo (most + 4); data.assign ((size_t) n, 0.0f); mask = n - 1; at = 0; }
-        void push (float x) noexcept        { data[(size_t) at] = x; at = (at + 1) & mask; }
-        float back (int n) const noexcept   { return data[(size_t) ((at - n) & mask)]; }            // 1: the last one pushed
+        std::vector<float> data; int mask = 0, at = 0, filled = 0;       // filled: how much of it was pushed since forget()
+        void prepare (int most) { const auto n = juce::nextPowerOfTwo (most + 4); data.assign ((size_t) n, 0.0f); mask = n - 1; at = filled = 0; }
+        void forget() noexcept              { filled = 0; }                                         // as good as wiped, and it takes no time on the audio thread
+        void push (float x) noexcept        { data[(size_t) at] = x; at = (at + 1) & mask; filled += filled <= mask; }
+        float back (int n) const noexcept   { return n <= filled ? data[(size_t) ((at - n) & mask)] : 0.0f; }            // 1: the last one pushed
         float back (float n) const noexcept { const auto i = (int) n; const auto f = n - (float) i; return back (i) + f * (back (i + 1) - back (i)); }
     };
     struct Glide { float now = 0, before = 0; };                // a value that moves once a step, and is drawn as a straight line within it
@@ -92,6 +93,7 @@ private:
     float warmShape (double u, size_t c) noexcept;
     void widen (float* const* x, int channels, int n) noexcept;
     void space (float* const* x, int channels, int n) noexcept;
+    void emptySpace() noexcept;
 
     double rate = 0;
     Settings want = neutral();
@@ -104,7 +106,7 @@ private:
     bool fresh = true;                                          // the first step takes the settings at once
 
     // Clean
-    std::array<Svf, 2> cut;
+    std::array<Svf, 4> cut; std::array<float, 4> cutPart {}, cutQ {};       // one for every 12 dB per octave. cutPart: how much of it is heard
     float cutMix = 0, cutHz = 80, openEnv = 0, quietGain = 1; int openFor = 0;
     // The moving filter: Smooth and Uncover
     std::unique_ptr<juce::dsp::FFT> fft;
@@ -141,7 +143,7 @@ private:
     std::array<int, 4> smearLength {}; std::array<Line, 4> smear; std::array<Line, 8> tail; Line ahead; std::array<Line, 2> echo;
     std::array<float, 8> damp {}; std::array<int, 8> tailLength {};
     std::array<float, 2> echoDamp {}, echoCut {}; float wetCut = 0, wetDamp = 0, spaceEnv = 0; double wobble = 0;
-    int echoNow = 0, echoNext = 0, echoFade = 0; float spaceLevel = 0; int spaceIdle = 0;
+    int echoNow = 0, echoNext = 0, echoFade = 0; float spaceLevel = 0; bool spaceRuns = false;
     // Match
     double dryPower = 0, wetPower = 0, matchWeight = 0;
 };

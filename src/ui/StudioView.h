@@ -57,6 +57,7 @@ private:
 };
 
 // The points of the graph: low cut, the three tone controls, and where the S sounds begin. The knobs do the same by key.
+// Sideways: where it works. Up and down: how much. Wheel: how steep. Shift: fine. Double-click: all of it back to rest.
 class ToneLine : public juce::Component, public Scaled
 {
 public:
@@ -66,24 +67,32 @@ public:
     bool hitTest (int x, int y) override                    { return held >= 0 || pointAt ({ (float) x, (float) y }) >= 0; }
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override       { over = -1; repaint(); }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     juce::Point<float> placeOf (int point) const;           // in this component
-    Control lit() const                                     { const auto p = held >= 0 ? held : over; return p >= 0 ? points[(size_t) p] : kControls; }
+    Control lit() const                                     { return held >= 0 || over >= 0 ? touched : kControls; }     // what was moved last at the point under the mouse
 
     static constexpr std::array<Control, 5> points { cLowCut, cBody, cPresence, cAir, cEssHz };
-    static float yOf (float db)                             { return juce::jmin (kBase - 14, 372 - 9 * db); }          // on the page
+    static float yOf (float db)                             { return juce::jmin (kBase - 14, kZero - kPerDb * db); }   // on the page
+    static constexpr float kZero = 406, kPerDb = 6.5f;      // so that +12 dB stays under the knobs
     Place place;
-    std::function<void (Control)> begin, end;
+    Control band = cPresence;                               // whose place and steepness the knobs show
+    std::function<void (Control)> begin, end, wheel;        // wheel: a steepness is about to change, without a hand on the point
     std::function<void (Control, float)> move;
 
 private:
     int pointAt (juce::Point<float>) const;
     bool shows (int point) const                            { return now[cRole] < 0.5f && (int) kControlInfo[(size_t) points[(size_t) point]].module == module; }
     Settings now = neutral();
+    void turnTo (Control c, float v)                        { touched = c; move (c, v); }
     int over = -1, held = -1, module = 0;
+    Control touched = kControls;
+    juce::Point<float> aim, last, pending;                  // on the page: where the point is wanted, where the mouse was, and what it moved before an axis woke up
+    bool wakeX = false, wakeY = false;
+    float notches = 0;
 };
 }
 
@@ -105,6 +114,7 @@ private:
     void layOut() override;
     void moved (ui::Knob&);
     void open (Control);                                    // one undo step at a time
+    void take (Control);                                    // the two knobs beside the tone controls belong to this one now
     void close();
     void choose (int module);
     void seat();                                            // gives the chosen tool's knobs their places
@@ -131,6 +141,7 @@ private:
     int chosen = (int) Module::press;
     bool onBeat = false, voiceHeard = false;
     Control moving = kControls, focus = cPress;             // moving: whose move is open. focus: whose value stands in the big figure
+    std::vector<Control> beside;                            // open together with `moving`: a point carries its place and its steepness
     juce::uint32 closeAt = 0;                               // wheel and keys have no end of their own. 0: the mouse holds it
     int presetAt = 0;
     std::vector<PresetInfo> list;
@@ -155,6 +166,7 @@ private:
     ui::Button runs;                                        // says who does the work, and opens them
     ui::PresetList presets;
     juce::TextEditor name, entry;
+    juce::String replaces;                                      // the preset that the next Enter replaces
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StudioView)
 };

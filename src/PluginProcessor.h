@@ -65,10 +65,14 @@ public:
     void undo() override;
     void useResult (bool) override;
     void setGain (float) override;
+    void want (float) override;
+    void match (bool) override;
+    void setFaders (std::optional<float> voice, std::optional<float> beat) override;
     void loadReference (const juce::File&) override;
     void clearReference() override;
 
     vl::Studio& studio()                                        { return board; }
+    void keepUp()                                               { cast.keepUp(); }        // the window calls it a few times a second
     vl::Cast&   picker()                                        { return cast; }
     void windowClosed();                                        // the check pauses, because nobody could stop it any more
     std::atomic<int> windowWidth { 1120 }, windowHeight { 700 };
@@ -136,6 +140,8 @@ private:
     bool  wantsPlay = false, used = false;
     char  hearing = 'A';
     float gainBefore = 0, gainListened = 0;                     // before "use", and the one that the mix "now" was measured with
+    std::optional<float> wanted, voiceFader, beatFader, beforeMatch;     // see Live. beforeMatch: the gain that Undo goes back to
+    float matchedAt = 0;
     vl::Result result;
     vl::Reference song;
     int loadNumber = 0, stateNumber = 0;

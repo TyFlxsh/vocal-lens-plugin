@@ -33,7 +33,9 @@ CoachView::CoachView (Coach& c)
       preferA ("Prefer A", Button::Kind::plain), same ("No difference", Button::Kind::plain), preferB ("Prefer B", Button::Kind::plain),
       useIt ("Use this level", Button::Kind::plain), keepMix ("Keep my mix", Button::Kind::plain),
       done ("Done", Button::Kind::main), takeOff ("Undo", Button::Kind::plain), again ("Check again", Button::Kind::quiet),
-      gainReset ("Reset", Button::Kind::quiet), skipCard ("Skip", Button::Kind::quiet)
+      gainReset ("Reset", Button::Kind::quiet), skipCard ("Skip", Button::Kind::quiet),
+      wantName (15, 400), wantValue (15, 700), faderVoice (15, 400), faderBeat (15, 400, Justification::centredRight), faderUnit (15, 400),
+      match ("Match", Button::Kind::main), unmatch ("Undo", Button::Kind::quiet), asReference ("As in the reference", Button::Kind::quiet)
 {
     setWantsKeyboardFocus (true);
     setTitle ("VocalLens");
@@ -73,6 +75,32 @@ CoachView::CoachView (Coach& c)
     gain.textFromValueFunction = [] (double v) { return signedDecibels ((float) v); };
     gain.onValueChange = [this] { coach.setGain ((float) gain.getValue()); };
     gainReset.onClick  = [this] { coach.setGain (0); };
+
+    for (auto* child : std::initializer_list<juce::Component*> { &wantName, &want, &wantValue, &match, &unmatch, &asReference, &faderVoice, &voiceFader, &faderBeat, &beatFader, &faderUnit })
+        addChildComponent (child);
+    wantName.set ("You want");
+    want.setTitle ("How far over the beat you want your voice");
+    want.setRange (-18.0, 12.0, 0.5);
+    want.textFromValueFunction = [] (double v) { return signedDecibels ((float) v); };
+    want.onValueChange  = [this] { coach.want ((float) want.getValue()); };
+    match.setTitle ("Match: move the voice to the level you want");
+    unmatch.setTitle ("Undo Match");
+    match.onClick       = [this] { coach.match (true); };
+    unmatch.onClick     = [this] { coach.match (false); };
+    asReference.onClick = [this] { coach.want (reference.voiceOverBeatDb); };
+    for (auto* f : { &voiceFader, &beatFader })
+    {
+        f->setInputRestrictions (6, "+-\xe2\x88\x92.,0123456789");
+        f->setJustification (Justification::centred);
+        f->setBorder ({});
+        f->setIndents (4, 0);
+        f->setSelectAllWhenFocused (true);
+        f->onReturnKey = [this] { takeFaders(); grabKeyboardFocus(); };
+        f->onEscapeKey = [this] { grabKeyboardFocus(); };
+        f->onFocusLost = [this] { takeFaders(); };
+    }
+    voiceFader.setTitle ("Your voice's fader in your DAW, in dB");
+    beatFader.setTitle ("Your beat's fader in your DAW, in dB");
 
     addReference.onClick    = [this] { chooseReference(); };
     viewLive.onClick        = [this] { toneView = false; };
@@ -121,6 +149,7 @@ bool CoachView::frame (float seconds)
     changed = notices() || changed;
     changed = controls() || changed;
     changed = words() || changed;
+    changed = levels() || changed;
     if (changed)
         layOut();
 
@@ -143,7 +172,7 @@ bool CoachView::frame (float seconds)
 
 void CoachView::watch (float seconds)
 {
-    const bool cable = live.beatArrived && ! live.beatByCopy;   // this page is about levels, and the other copy hears the beat before its fader
+    const bool cable = live.beatArrived;
     voiceSeen = voiceSeen || live.voiceHeard;
     beatSeen  = beatSeen  || cable;
     if (live.beatArrived && ! voiceSeen) voiceWait += seconds;
@@ -192,7 +221,8 @@ bool CoachView::words()
                             break;
     }
 
-    const auto helped = missing == Missing::beat && (check.step == Step::listen || (check.step == Step::live && ! toneView));
+    const auto wired = live.beatByCopy && check.problem.isNotEmpty() && check.problem != dismissed;     // the ear check plays the beat itself, and needs it after its fader
+    const auto helped = (wired && check.step == Step::live && ! toneView) || (missing == Missing::beat && (check.step == Step::listen || (check.step == Step::live && ! toneView)));
     const auto db = signedDecibels (live.gainDb);
     bool changed = headline.set (w.headline);
     changed = detail.set (w.detail.trimEnd()) || changed;
@@ -214,6 +244,44 @@ bool CoachView::words()
     }
     changed = stepName.set (where) || changed;
     gainValue.set (db.startsWith ("0.0") ? juce::String ("unchanged") : db);
+    return changed;
+}
+
+void CoachView::takeFaders()
+{
+    const auto read = [] (const juce::TextEditor& t) -> std::optional<float>
+    {
+        const auto text = t.getText().trim().replaceCharacter ((juce::juce_wchar) 0x2212, '-').replaceCharacter (',', '.');
+        return text.containsAnyOf ("0123456789") ? std::optional<float> (text.getFloatValue()) : std::nullopt;
+    };
+    coach.setFaders (read (voiceFader), read (beatFader));
+}
+
+bool CoachView::levels()
+{
+    bool changed = false;
+    const auto show = [&] (juce::Component& c, bool v) { if (c.isVisible() != v) { c.setVisible (v); changed = true; } };
+    const bool here = check.step == Step::live && ! toneView && ! help[0].isVisible();
+    const bool reads = here && live.overKnown && overShown;
+    const bool asks = here && live.beatArrived && (reads || live.beatByCopy);          // the faders
+    if (levelsShown != reads) { levelsShown = reads; changed = true; }
+    for (auto* c : std::initializer_list<juce::Component*> { &wantName, &want, &wantValue, &match }) show (*c, reads);
+    show (unmatch, reads && live.matched);
+    show (asReference, reads && reference.loaded && reference.voiceKnown);
+    for (auto* c : std::initializer_list<juce::Component*> { &faderVoice, &voiceFader, &faderUnit }) show (*c, asks);
+    show (faderBeat, asks && live.beatByCopy);
+    show (beatFader, asks && live.beatByCopy);
+    changed = faderVoice.set (live.beatByCopy ? "Faders in your DAW: voice" : "Your voice's fader in your DAW") || changed;
+    changed = faderBeat.set ("dB, beat") || changed;
+    changed = faderUnit.set ("dB") || changed;
+    for (auto [field, value] : { std::pair { &voiceFader, live.voiceFader }, std::pair { &beatFader, live.beatFader } })
+        if (const auto text = value ? signedDecibels (*value).upToFirstOccurrenceOf (juce::String::charToString (0xa0), false, false) : juce::String(); ! field->hasKeyboardFocus (true) && field->getText() != text)
+            field->setText (text, juce::dontSendNotification);
+
+    const auto wanted = live.wantedDb.value_or (shownOver);
+    if (! want.isMouseButtonDown()) want.setValue (wanted, juce::dontSendNotification);
+    changed = wantValue.set (std::abs (wanted) < 0.05f ? juce::String ("equally loud") : signedDecibels (wanted)) || changed;
+    match.setEnabled (live.wantedDb && std::abs (*live.wantedDb - live.voiceOverBeatDb) >= 0.25f);
     return changed;
 }
 
@@ -420,6 +488,12 @@ bool CoachView::stage (float seconds)
         }
     }
 
+    if (levelsShown)
+    {
+        const auto share = [] (float lufs) { return juce::jlimit (0.03f, 1.0f, (lufs + 42) / 38); };
+        follow (voiceBar, share (live.sungBeatLufs + live.voiceOverBeatDb), 8);
+        follow (beatBar, share (live.sungBeatLufs), 8);
+    }
     const bool sound = step == Step::live || step == Step::listen;
     const auto playing = check.playing && ! check.songRunning ? check.hearing : ' ';
     for (int b = 0; b < kBands; ++b)
@@ -478,6 +552,48 @@ void CoachView::paintReference (juce::Graphics& g)
     g.setColour (k.change);                    g.strokePath (own, juce::PathStrokeType (2.8f, juce::PathStrokeType::curved));
 }
 
+void CoachView::paintLevels (juce::Graphics& g)
+{
+    constexpr float from = 134, wide = 440, high = 16;
+    const auto& k = skin();
+    const auto row = [&] (float y, const juce::String& name_, float share, juce::Colour c)
+    {
+        g.setColour (k.ink);
+        g.setFont (font (15));
+        g.drawText (name_, juce::Rectangle<float> (42, y - 2, 90, 20), Justification::centredLeft, false);
+        g.fillRect (juce::Rectangle<float> (from, y + high * 0.5f - 0.75f, wide, 1.5f));
+        g.setColour (c);
+        g.fillRect (juce::Rectangle<float> (from, y, wide * share, high));
+    };
+    const auto y = levelsAt;
+    row (y, "Your voice", voiceBar, k.change);
+    row (y + 28, "The beat", beatBar, k.ink);
+
+    // The distance between the two ends, and where the voice would end at the level that is wanted
+    const auto a = from + wide * voiceBar, b = from + wide * beatBar;
+    g.setColour (k.ink);
+    g.fillRect (juce::Rectangle<float>::leftTopRightBottom (juce::jmin (a, b), y + 21, juce::jmax (a, b), y + 23));
+    for (const auto x : { a, b }) g.fillRect (juce::Rectangle<float> (x - 1, y + 17, 2, 10));
+    g.setFont (font (15, 700));
+    g.drawText (std::abs (shownOver) < 0.05f ? juce::String ("equal") : signedDecibels (shownOver), juce::Rectangle<float> (juce::jmax (a, b) + 10, y + 12, 90, 20), Justification::centredLeft, false);
+    const auto mark = [&] (float over, bool filled)
+    {
+        const auto x = from + wide * juce::jlimit (0.0f, 1.0f, beatBar + over / 38);
+        juce::Path p;
+        p.addTriangle (x - 6, y - 11, x + 6, y - 11, x, y - 2);
+        filled ? g.fillPath (p) : g.strokePath (p, juce::PathStrokeType (1.8f));
+    };
+    if (reference.loaded && reference.voiceKnown)
+    {
+        mark (reference.voiceOverBeatDb, false);
+        const auto x = from + wide * juce::jlimit (0.0f, 1.0f, beatBar + reference.voiceOverBeatDb / 38);
+        const bool left = live.wantedDb && *live.wantedDb > reference.voiceOverBeatDb;          // away from the other mark
+        g.setFont (font (13));
+        g.drawText ("reference", juce::Rectangle<float> (left ? x - 90 : x + 10, y - 15, 80, 16), left ? Justification::centredRight : Justification::centredLeft, false);
+    }
+    if (live.wantedDb) mark (*live.wantedDb, true);
+}
+
 void CoachView::paintPage (juce::Graphics& g)
 {
     const auto& k = skin();
@@ -499,6 +615,7 @@ void CoachView::paintPage (juce::Graphics& g)
         g.fillRect (juce::Rectangle<float> (2, 2).withCentre ({ warnSign.x + 10, warnSign.y + 15.5f }));
         g.setColour (k.ink);
     }
+    if (levelsShown) paintLevels (g);
     if (step == Step::result)
         return ui::paintFigure (g, std::abs (check.result.changeDb) < 0.05f ? "0 dB" : signedDecibels (check.result.changeDb).replaceCharacter ((juce::juce_wchar) 0xa0, ' '), 48, 500, 130 * mix (0.1f, 1, rise), 330, clamp (std::abs (check.result.changeDb) / 10));
 
@@ -616,6 +733,40 @@ void CoachView::layOut()
         warnSign = { 42, y + 2 };
         y = stack (noticeTitle, 72, y, 840);
         if (noticeLook.isVisible()) y = stack (noticeLook, 72, y + 2, 840);
+    }
+    if (levelsShown || voiceFader.isVisible())
+    {
+        y = levelsAt = y + 26;
+        if (levelsShown)
+        {
+            const auto w = width (match);
+            put (match, 1240 - w, y - 9, w, 38);
+            put (wantName, 700, y - 1, 76, 24); put (want, 776, y - 4, 220, 28); put (wantValue, 1006, y - 1, 110, 24);
+            auto x = 776.0f;
+            for (auto* b : { &asReference, &unmatch })
+                if (b->isVisible()) { const auto wide = width (*b); put (*b, x, y + 28, wide, 30); x += wide + 22; }
+            y += 56;
+        }
+        auto x = 42.0f;
+        for (auto [t, f] : { std::pair { &faderVoice, &voiceFader }, std::pair { &faderBeat, &beatFader } })
+        {
+            if (! t->isVisible()) continue;
+            const auto wide = (float) t->widthOf() / u + 2;
+            put (*t, x, y + 4, wide, 22);
+            f->setBounds (place.box (x + wide + 8, y, 64, 28));
+            x += wide + 80;
+        }
+        put (faderUnit, x, y + 4, 30, 22);
+        y += 30;
+        for (auto* f : { &voiceFader, &beatFader })
+        {
+            f->setColour (juce::TextEditor::backgroundColourId, skin().paper()); f->setColour (juce::TextEditor::textColourId, skin().ink);
+            f->setColour (juce::TextEditor::outlineColourId, skin().ink); f->setColour (juce::TextEditor::focusedOutlineColourId, skin().ink);
+            f->setColour (juce::TextEditor::highlightColourId, skin().ink); f->setColour (juce::TextEditor::highlightedTextColourId, skin().paper()); f->setColour (juce::CaretComponent::caretColourId, skin().ink);
+            f->applyFontToAllText (font (juce::jmax (12.5f, 15.0f * u), 700));
+            f->applyColourToAllText (skin().ink);
+            f->setTextToShowWhenEmpty ("0.0", skin().ink.withAlpha (0.7f));
+        }
     }
     tall = juce::jlimit (90.0f, kTall, kBase - y - 44);
 

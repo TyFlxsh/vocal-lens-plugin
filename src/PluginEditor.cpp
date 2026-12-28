@@ -22,6 +22,7 @@ VocalLensEditor::VocalLensEditor (VocalLensProcessor& p) : AudioProcessorEditor 
 
 void VocalLensEditor::timerCallback()                           // a host may hide its window instead of closing it, and then nobody could stop the check
 {
+    owner.keepUp();
    #if JUCE_WINDOWS
     if (auto* window = (HWND) getWindowHandle(); window != nullptr && ! IsWindowVisible (window)) owner.windowClosed();
    #endif
