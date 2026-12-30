@@ -1,5 +1,15 @@
 # VocalLens for FL Studio
 
+A vocal-processing VST3 plug-in for Windows, written in C++20 with JUCE 9.
+
+**Engineering highlights**
+
+- A voice chain that measures the voice and beat, with loudness-matched comparison
+- Hosts third-party VST3 plug-ins behind its own controls, and scans them in a separate process
+- Tests that measure what each module does to sound (`tests/`), and a pluginval strictness 10 step in the build
+
+**How AI was used:** this project was built with heavy help from Claude, and the commits carry co-author trailers.
+
 A complete voice chain: clean-up, smoothing, de-ess, level riding, compression, tone, warmth, room in the beat, reverb and echo. Nothing changes until you move something. It gives you tools and a fair way to hear them; it never says what is right.
 
 **Still in development:** things can change or break; the window says so under the name. **State:** version 0.4.0, tested by machine. 0.4.0 itself has not been in FL Studio yet; 0.3.0 was tried there once (2026-12-26): two copies found each other, no clicks, settings came back after reopening. An export and the Check page have not been tried there with this version, and neither have the new window and your own plug-ins behind the tools (both made on 2026-12-26). Save your project first.
@@ -11,7 +21,7 @@ A complete voice chain: clean-up, smoothing, de-ess, level riding, compression, 
 FL Studio loads this kind of plug-in (VST3) only from one Windows folder, so copy it there:
 
 ```powershell
-Copy-Item E:\VocalLens\vocal-lens-plugin\dist\VocalLens.vst3 "C:\Program Files\Common Files\VST3" -Recurse -Force
+Copy-Item .\dist\VocalLens.vst3 "C:\Program Files\Common Files\VST3" -Recurse -Force
 ```
 
 Then in FL Studio: **Options > File settings > Manage plugins**, and start the scan (**Find installed plugins**). VocalLens appears in the Browser under **Plugin database > Installed > Effects > New**. To remove it, delete `C:\Program Files\Common Files\VST3\VocalLens.vst3`.
@@ -124,7 +134,7 @@ A and B hold two settings each with its own undo. Your own presets are plain fil
 
 ## Build
 
-`.\build.ps1` compiles, runs the chain and engine tests and pluginval, and puts the result in `dist`. The tools are in `C:\VocalLensTools` (list and licences: `vocal-lens-ai-os/ai/knowledge/phase14/install_log.md`).
+`.\build.ps1` compiles, runs the chain and engine tests and pluginval, and puts the result in `dist`. It needs MSVC, CMake, Ninja, JUCE 9.0.7 and pluginval in one tools folder (`-Tools <folder>`, default `C:\VocalLensTools`; see `build.ps1` for the layout) and a build folder (`-BuildDir <folder>`).
 
 | Where | What |
 |---|---|
@@ -141,3 +151,7 @@ A and B hold two settings each with its own undo. Your own presets are plain fil
 | `tests/EngineTests.cpp` | sound, against the same numbers as Core (`golden_ear_check.json`, `golden_faults.json`) |
 | `tests/RealPlugins.cpp` | by hand: the same settings through plug-ins that are installed here |
 | `tests/Snapshots.cpp` | every state of the window at six sizes, by mouse and by keys |
+
+## Licence
+
+© 2026 Tyrese Flash. All rights reserved. The source is here to be read; no permission is given to reuse or redistribute it beyond what GitHub's terms allow. JUCE is used under its own terms ([juce.com](https://juce.com)). The IBM Plex Sans fonts are under the SIL Open Font License (`assets/fonts/IBMPlexSans-OFL.txt`). VST is a trademark of Steinberg Media Technologies GmbH.

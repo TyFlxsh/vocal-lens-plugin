@@ -6,7 +6,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")      # Microsoft's runtime inside the plug-in: not every computer has it installed
 
-set(JUCE_DIR "C:/VocalLensTools/juce/JUCE" CACHE PATH "JUCE 9.0.7")
+set(JUCE_DIR "" CACHE PATH "Folder of a JUCE 9.0.7 checkout")
+if(NOT EXISTS "${JUCE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "Set JUCE_DIR to a JUCE 9.0.7 checkout: -DJUCE_DIR=<folder>")
+endif()
 add_subdirectory("${JUCE_DIR}" juce EXCLUDE_FROM_ALL)
 
 juce_add_plugin(VocalLens
