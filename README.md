@@ -2,6 +2,12 @@
 
 A vocal-processing VST3 plug-in for Windows, written in C++20 with JUCE 9.
 
+![The Studio page: a two-stage compressor over the spectrum of voice and beat](docs/studio.png)
+
+![The Check page: how loud the voice is against the beat](docs/check.png)
+
+*Both pictures were drawn by the test program from sample data.*
+
 **Engineering highlights**
 
 - A voice chain that measures the voice and beat, with loudness-matched comparison
@@ -133,6 +139,22 @@ A and B hold two settings each with its own undo. Your own presets are plain fil
 `.\package.ps1` puts the tested plug-in, `testers\Read me first.txt` and the licences into one ZIP in `VocalLens testers` in your user folder. It stops if a name or folder of this computer is inside, or if the plug-in would need Microsoft's runtime installed. JUCE's free Starter licence covers this up to 20,000 USD a year (read on 2026-12-27; not legal advice).
 
 ## Build
+
+On Windows, with MSVC, CMake, Ninja and a [JUCE 9.0.7](https://github.com/juce-framework/JUCE) checkout, from an **x64 Native Tools Command Prompt**:
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR=C:/path/to/JUCE
+```
+
+```powershell
+cmake --build build
+```
+
+```powershell
+ctest --test-dir build
+```
+
+The plug-in is then in `build\VocalLens_artefacts\Release\VST3`. The engine tests take several minutes. The chain tests include a CPU-time limit (`cost`), which can fail on a slower or busy computer.
 
 `.\build.ps1` compiles, runs the chain and engine tests and pluginval, and puts the result in `dist`. It needs MSVC, CMake, Ninja, JUCE 9.0.7 and pluginval in one tools folder (`-Tools <folder>`, default `C:\VocalLensTools`; see `build.ps1` for the layout) and a build folder (`-BuildDir <folder>`).
 

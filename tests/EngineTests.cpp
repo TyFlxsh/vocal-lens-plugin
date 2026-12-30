@@ -138,13 +138,16 @@ Song busySong (double rate, double seconds = 80)
     });
 }
 
-// Raw vocals and their beats from the listening test of phase 13, 14 s each, one after the other. Empty when they are not on this computer.
+// Raw vocals and their beats from the listening test of phase 13, 14 s each, one after the other. Empty unless
+// VOCALLENS_BLIND_TEST names the folder that holds them.
 Song realSong (int first, int last)
 {
     Song all { 44100, {}, {} };
+    const auto folder = juce::SystemStats::getEnvironmentVariable ("VOCALLENS_BLIND_TEST", {});
+    if (folder.isEmpty()) return all;
     for (int number = first; number <= last; ++number)
     {
-        const auto text = juce::File ("E:/VocalLens_Test_Output/phase13_level/blind_test/song" + String (number) + ".js").loadFileAsString();
+        const auto text = juce::File (folder).getChildFile ("song" + String (number) + ".js").loadFileAsString();
         const auto pair = juce::JSON::parse (text.fromFirstOccurrenceOf ("= ", false, false).upToLastOccurrenceOf ("]", true, false));
         if (pair.size() != 2) return { 44100, {}, {} };
         for (int i = 0; i < 2; ++i)
