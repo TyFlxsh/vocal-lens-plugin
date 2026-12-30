@@ -16,7 +16,7 @@ A vocal-processing VST3 plug-in for Windows, written in C++20 with JUCE 9.
 - Hosts third-party VST3 plug-ins behind its own controls, and scans them in a separate process
 - Tests that measure what each module does to sound (`tests/`), and a pluginval strictness 10 step in the build
 
-**How AI was used:** this project was built with heavy help from Claude, and the commits carry co-author trailers.
+**How AI was used:** this project was built with help from Claude, and the commits carry co-author trailers.
 
 A complete voice chain: clean-up, smoothing, de-ess, level riding, compression, tone, warmth, room in the beat, reverb and echo. Nothing changes until you move something. It gives you tools and a fair way to hear them; it never says what is right.
 
