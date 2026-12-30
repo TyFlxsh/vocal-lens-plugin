@@ -2,6 +2,8 @@
 
 A vocal-processing VST3 plug-in for Windows, written in C++20 with JUCE 9.
 
+**[Watch the 80-second demo](https://youtu.be/9nBHXAoYfxk)**
+
 ![The Studio page: a two-stage compressor over the spectrum of voice and beat](docs/studio.png)
 
 ![The Check page: how loud the voice is against the beat](docs/check.png)
@@ -18,7 +20,7 @@ A vocal-processing VST3 plug-in for Windows, written in C++20 with JUCE 9.
 
 A complete voice chain: clean-up, smoothing, de-ess, level riding, compression, tone, warmth, room in the beat, reverb and echo. Nothing changes until you move something. It gives you tools and a fair way to hear them; it never says what is right.
 
-**Still in development:** things can change or break; the window says so under the name. **State:** version 0.4.0, tested by machine. 0.4.0 itself has not been in FL Studio yet; 0.3.0 was tried there once (2026-12-26): two copies found each other, no clicks, settings came back after reopening. An export and the Check page have not been tried there with this version, and neither have the new window and your own plug-ins behind the tools (both made on 2026-12-26). Save your project first.
+**Still in development:** things can change or break; the window says so under the name. **State:** version 0.4.0, tested by machine, and used in FL Studio to record the demo above (2026-12-30): the window, the Check page, the ear check and your own plug-ins behind the tools. An export has not been tried with this version. 0.3.0 was tried once (2026-12-26): two copies found each other, no clicks, settings came back after reopening. Save your project first.
 
 **What one listener heard, blind** (0.2.0, ten songs, "Up front" with Smooth, Ride and Uncover doubled, everything equally loud): the chain beat the untouched voice 8 times in 10. Against the same chain *without* Smooth, Ride and Uncover it won 7 of 20 and lost 10. So this listener preferred the chain, and **there is no proof that the three modules that listen to voice and beat add anything**. Judge them by ear: switch them on and off.
 
